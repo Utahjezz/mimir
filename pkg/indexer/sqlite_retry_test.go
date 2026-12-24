@@ -228,3 +228,27 @@ func setTestLastIndexedAtWriter(t *testing.T, writer func(db *sql.DB, indexedAt 
 		writeLastIndexedAt = prev
 	})
 }
+
+func TestOpenIndex_ConcurrentCreation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for range 15 {
+		root := t.TempDir()
+		start, errs := make(chan struct{}), make(chan error)
+		for range 8 {
+			go func() {
+				<-start
+				db, err := OpenIndex(root)
+				if err == nil {
+					err = db.Close()
+				}
+				errs <- err
+			}()
+		}
+		close(start)
+		for range 8 {
+			if err := <-errs; err != nil {
+				t.Errorf("OpenIndex: %v", err)
+			}
+		}
+	}
+}

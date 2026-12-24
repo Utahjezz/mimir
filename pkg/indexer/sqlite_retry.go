@@ -3,6 +3,7 @@ package indexer
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	sqlite3 "modernc.org/sqlite/lib"
@@ -41,6 +42,24 @@ func retrySQLiteBusy(run func() error) error {
 	}
 
 	return nil
+}
+
+// EnableWAL switches db to WAL mode, which allows concurrent readers even when
+// a writer is active.
+//
+// On a new database this upgrades a read lock to a write lock. If another
+// process is doing the same, SQLite reports SQLITE_BUSY at once, whatever the
+// busy_timeout, so wait here for as long as busy_timeout would.
+func EnableWAL(db *sql.DB) error {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, err := db.Exec(`PRAGMA journal_mode = WAL`)
+		if err == nil {
+			return nil
+		}
+		if !isRetryableSQLiteBusy(err) || time.Now().After(deadline) {
+			return fmt.Errorf("cannot set WAL mode: %w", err)
+		}
+	}
 }
 
 func isRetryableSQLiteBusy(err error) bool {

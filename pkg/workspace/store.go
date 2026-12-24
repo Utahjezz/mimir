@@ -59,10 +59,9 @@ func OpenWorkspace(name string) (*sql.DB, error) {
 		return nil, fmt.Errorf("cannot open index db: %w", err)
 	}
 
-	// WAL mode allows concurrent readers even when a writer is active.
-	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+	if err := indexer.EnableWAL(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("cannot set WAL mode: %w", err)
+		return nil, err
 	}
 
 	// Bootstrap the meta table alone so we can read the stored schema version
