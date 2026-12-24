@@ -120,7 +120,11 @@ func appendToken(dst []string, s string) []string {
 // returns them deduplicated while preserving order. Short words (< 2 chars)
 // are kept so single-letter identifiers still work.
 func tokenizeQuery(query string) []string {
-	words := strings.Fields(query)
+	words := strings.FieldsFunc(query, func(r rune) bool {
+		// Punctuation such as "-" is FTS5 syntax and must not reach the query.
+		// Underscores are left to splitIdentifier.
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 	seen := make(map[string]struct{})
 	out := make([]string, 0, len(words)*2)
 	for _, w := range words {

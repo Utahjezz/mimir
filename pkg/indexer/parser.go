@@ -361,30 +361,69 @@ func runCallQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte)
 }
 
 // runRefQuery executes a pre-compiled reference query and returns a CallSite
-// per @ref capture. A @ref is an identifier used as a value (not a direct
-// call), such as a function assigned to a struct field or a variable.
-// Recording it as a CallSite ensures it is not flagged as dead code.
+// per identifier used as a value (not a direct call), such as a function
+// assigned to a struct field or passed as an argument. Recording it as a
+// CallSite ensures it is not flagged as dead code.
+//
+// Captures:
+//   - @ref: always recorded
+//   - @value: recorded unless the same top-level declaration binds a @local
+//     with that name, i.e. it is a variable rather than a function
+//   - @method_value: recorded only if the file declares an @own_method with
+//     that name; otherwise it is most likely a field access
+//
 // The query is shared across goroutines; each call uses its own cursor.
 func runRefQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) ([]CallSite, error) {
 	cursor := tree_sitter.NewQueryCursor()
 	defer cursor.Close()
 
-	matches := cursor.Matches(query, tree.RootNode(), code)
+	root := tree.RootNode()
+	var declEnds []uint // end offsets of the top-level declarations, ascending
+	for i := uint(0); i < root.ChildCount(); i++ {
+		declEnds = append(declEnds, root.Child(i).EndByte())
+	}
 
-	var refs []CallSite
+	type binding struct {
+		decl int
+		name string
+	}
+	type candidate struct {
+		site    CallSite
+		capture string
+		decl    int
+	}
+	locals := make(map[binding]bool)
+	ownMethods := make(map[string]bool)
+	var candidates []candidate
+
+	matches := cursor.Matches(query, root, code)
 	for {
 		match := matches.Next()
 		if match == nil {
 			break
 		}
 		for _, capture := range match.Captures {
-			if query.CaptureNames()[capture.Index] == "ref" {
-				refs = append(refs, CallSite{
-					CalleeName: capture.Node.Utf8Text(code),
-					Line:       int(capture.Node.StartPosition().Row) + 1,
-				})
+			name := capture.Node.Utf8Text(code)
+			decl, _ := slices.BinarySearch(declEnds, capture.Node.EndByte())
+			switch kind := query.CaptureNames()[capture.Index]; kind {
+			case "local":
+				locals[binding{decl, name}] = true
+			case "own_method":
+				ownMethods[name] = true
+			case "ref", "value", "method_value":
+				site := CallSite{CalleeName: name, Line: int(capture.Node.StartPosition().Row) + 1}
+				candidates = append(candidates, candidate{site, kind, decl})
 			}
 		}
+	}
+
+	var refs []CallSite
+	for _, c := range candidates {
+		if c.capture == "value" && locals[binding{c.decl, c.site.CalleeName}] ||
+			c.capture == "method_value" && !ownMethods[c.site.CalleeName] {
+			continue
+		}
+		refs = append(refs, c.site)
 	}
 	return refs, nil
 }
