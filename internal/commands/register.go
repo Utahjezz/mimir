@@ -63,7 +63,7 @@ func Register(root *cobra.Command) {
 	refsCmd.Flags().StringVar(&refsCallee, "callee", "", "Filter by callee name")
 	refsCmd.Flags().StringVar(&refsFile, "file", "", "Filter by caller file path")
 	refsCmd.Flags().BoolVar(&refsJSON, "json", false, "Output results as JSON")
-	refsCmd.Flags().BoolVar(&refsHotspot, "hotspot", false, "Print the top-N most-called symbols ranked by inbound call count")
+	refsCmd.Flags().BoolVar(&refsHotspot, "hotspot", false, "Print the top-N most-called symbols defined in the repository")
 	refsCmd.Flags().IntVar(&refsLimit, "limit", 20, "Number of results to return for --hotspot (default 20)")
 	refsCmd.Flags().BoolVar(&refsNoRefresh, "no-refresh", false, "Skip automatic re-index before querying")
 	refsCmd.Flags().StringVar(&refsWorkspace, "workspace", "", "Fan out refs query across all repos in this workspace")

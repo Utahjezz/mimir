@@ -134,13 +134,8 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Load all definitions at once instead of one query per name.
-	all, err := searchSymbolsSQL(db, SearchQuery{})
-	if err != nil {
+	if err := r.loadDefinitions(); err != nil {
 		return nil, err
-	}
-	for _, d := range all {
-		r.defs[d.Name] = append(r.defs[d.Name], d)
 	}
 
 	used := make(map[symbolID]bool)

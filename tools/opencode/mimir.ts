@@ -260,7 +260,7 @@ export const refs = tool({
   description:
     "Query the call-reference table of the mimir index. " +
     "Can filter by caller name, callee name, or file path. " +
-    "Use --hotspot to print the top-N most-called symbols ranked by inbound call count. " +
+    "Use --hotspot to print the top-N most-called symbols defined in the repository. " +
     "Requires the index to exist. " +
     "Auto-refreshes the index if it is older than --refresh-threshold (default 10s); " +
     "pass no_refresh=true to skip the walk entirely.",
@@ -283,7 +283,7 @@ export const refs = tool({
     hotspot: tool.schema
       .boolean()
       .optional()
-      .describe("Print the top-N most-called symbols ranked by inbound call count"),
+      .describe("Print the top-N most-called symbols defined in the repository"),
     limit: tool.schema
       .number()
       .optional()
