@@ -521,8 +521,17 @@ func (s *goScope) callExpr(n *tree_sitter.Node) goType {
 			args := namedChildren(n.ChildByFieldName("arguments"))
 			switch {
 			case len(args) == 0:
-			case name == "new", name == "make":
+			case name == "make":
 				return s.typeOf(args[0])
+			case name == "new":
+				if typ := s.typeOf(args[0]); typ != (goType{}) {
+					return typ
+				}
+				if args[0].Kind() == "type_identifier" { // how new(x) is parsed, for a variable too
+					typ, _ := s.lookup(s.text(args[0]), args[0].StartByte())
+					return typ
+				}
+				return s.expr(args[0])
 			case name == "append":
 				return s.expr(args[0])
 			}

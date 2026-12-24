@@ -57,3 +57,41 @@ func TestParseCode_BrokenCode(t *testing.T) {
 		t.Errorf("got %v", symbols)
 	}
 }
+
+func TestFindCallers_GoNewWithExpression(t *testing.T) {
+	root := makeDir(t, map[string]string{
+		"go.mod": "module example.com/m\n",
+		"a.go":   "package a\n\ntype T struct{}\n\nfunc (T) Run() {}\n\ntype U struct{}\n\nfunc (U) Run() {}\n\nfunc get(n int) T { return T{} }\n",
+		"b.go": `package a
+
+func call()      { x := new(get(1)); x.Run() }
+func literal()   { x := new(T{}); x.Run() }
+func variable()  { t := get(2); x := new(t); x.Run() }
+func typ()       { x := new(T); x.Run(); _ = new(1 + 2) }
+func other()     { x := new(U); x.Run(); _ = new("s") }
+func nested()    { use(new(get(3)), new([]int), new(func(int) T), new(-1)) }
+`,
+	})
+	db := openWalkDB(t, root)
+	mustRun(t, root, db)
+	for symbol, want := range map[string][]string{
+		"get":   {"call", "variable", "nested"},
+		"T.Run": {"call", "literal", "variable", "typ"},
+		"U.Run": {"other"},
+	} {
+		rows, err := FindCallers(db, symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range rows {
+			if r.NameOnly {
+				r.CallerName += " [name-only]"
+			}
+			got = append(got, r.CallerName)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("callers of %s: got %q, want %q", symbol, got, want)
+		}
+	}
+}
