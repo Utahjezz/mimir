@@ -46,7 +46,7 @@ mimir index <path> [--rebuild] [--json]
 
 | Flag | Description |
 |------|-------------|
-| `--rebuild` | Drop existing index and reindex from scratch (required after schema upgrades) |
+| `--rebuild` | Drop existing index and reindex from scratch (schema upgrades do this automatically) |
 | `--json` | Output stats as JSON |
 
 **Text:** `added 142  updated 3  unchanged 891  removed 0  errors 0`

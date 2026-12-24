@@ -34,7 +34,7 @@ func runIndex(cmd *cobra.Command, args []string) error {
 		var mismatch *indexer.SchemaMismatchError
 		if errors.As(err, &mismatch) {
 			return fmt.Errorf(
-				"index schema has changed (v%d → v%d): run `mimir index --rebuild %s` to recreate it",
+				"index schema v%d does not match this binary (v%d): upgrade mimir, or run `mimir index --rebuild %s` to recreate the index",
 				mismatch.Stored, mismatch.Current, root,
 			)
 		}

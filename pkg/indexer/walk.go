@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -72,6 +73,8 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 		return IndexStats{}, fmt.Errorf("cannot load indexed paths: %w", err)
 	}
 
+	ignored := gitIgnored(absRoot)
+
 	jobs := make(chan fileJob, workerCount*2)
 	results := make(chan fileResult, workerCount*2)
 
@@ -103,18 +106,21 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 			if err != nil {
 				return err
 			}
+			rel, err := filepath.Rel(absRoot, path)
+			if err != nil {
+				return err
+			}
 			if d.IsDir() {
-				if skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") {
+				if skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || ignored[rel] {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if _, supported := muncher.langs[filepath.Ext(path)]; !supported {
+			if ignored[rel] {
 				return nil
 			}
-			rel, err := filepath.Rel(absRoot, path)
-			if err != nil {
-				return err
+			if _, supported := muncher.langs[filepath.Ext(path)]; !supported {
+				return nil
 			}
 			v[rel] = true
 			jobs <- fileJob{path: path, rel: rel, ext: filepath.Ext(path)}
@@ -184,6 +190,29 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 	return stats, nil
 }
 
+// gitIgnored returns the untracked files and directories under absRoot that git
+// ignores, as paths relative to absRoot. Fully ignored directories are listed
+// once, without their contents. Tracked files are never included, even when
+// they match an ignore pattern. Returns nil outside a git repository or when
+// git is unavailable, in which case nothing is skipped.
+func gitIgnored(absRoot string) map[string]bool {
+	out, err := exec.Command("git", "-C", absRoot, "ls-files", "-z",
+		"--others", "--ignored", "--exclude-standard", "--directory").Output()
+	if err != nil {
+		return nil
+	}
+
+	ignored := make(map[string]bool)
+	for _, p := range strings.Split(string(out), "\x00") {
+		// "./" means absRoot itself is ignored: index it anyway, since it was
+		// requested explicitly.
+		if p != "" && p != "./" {
+			ignored[filepath.Clean(filepath.FromSlash(p))] = true
+		}
+	}
+	return ignored
+}
+
 // worker reads, hashes, and parses each job it receives.
 // It sends exactly one fileResult per job.
 func worker(
@@ -210,7 +239,7 @@ func processJob(
 	if err != nil {
 		return fileResult{rel: job.rel, err: fmt.Errorf("cannot stat file: %w", err)}
 	}
-	statMtime := fi.ModTime().UTC().Format(time.RFC3339)
+	statMtime := fi.ModTime().UTC().Format(time.RFC3339Nano)
 	statSize := fi.Size()
 
 	// Stage 2: fetch stored meta (hash + mtime + size) from DB.
@@ -281,7 +310,7 @@ func extensionLanguage(ext string) string { return ExtensionLanguage(ext) }
 // file path to the language string expected by ExtractImports / ExtractCalls.
 func ExtensionLanguage(ext string) string {
 	switch ext {
-	case ".js", ".mjs", ".cjs":
+	case ".js", ".jsx", ".mjs", ".cjs":
 		return "javascript"
 	case ".ts", ".mts", ".cts":
 		return "typescript"
@@ -295,6 +324,8 @@ func ExtensionLanguage(ext string) string {
 		return "csharp"
 	case ".rs":
 		return "rust"
+	case ".swift":
+		return "swift"
 	default:
 		return ext
 	}

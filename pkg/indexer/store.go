@@ -17,8 +17,8 @@ import (
 )
 
 // SchemaMismatchError is returned by OpenIndex when the on-disk index was built
-// with a different schema version than the current binary expects. The caller
-// should instruct the user to run `mimir index --rebuild <path>`.
+// with a newer schema version than the current binary supports, or with an
+// older one that cannot be upgraded because the repository root is missing.
 type SchemaMismatchError struct {
 	Stored  int // version recorded in the existing index
 	Current int // version expected by this binary
@@ -36,8 +36,6 @@ func IsSchemaMismatch(err error) bool {
 }
 
 const schema = `
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -116,8 +114,15 @@ CREATE INDEX IF NOT EXISTS idx_imports_file_path   ON imports(file_path);
 CREATE INDEX IF NOT EXISTS idx_imports_import_path ON imports(import_path);
 `
 
+// ConnPragmas is appended to the database path so the driver applies these
+// pragmas to every pooled connection. Both are per-connection settings: a
+// db.Exec would configure a single connection, and foreign_keys is a no-op
+// inside a transaction, which silently disables ON DELETE CASCADE.
+const ConnPragmas = "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+
 // OpenIndex opens (or creates) the SQLite index for root, applies the schema,
-// and writes repo metadata. The caller is responsible for closing the DB.
+// and writes repo metadata. An index built with an older schema is rebuilt in
+// place before returning. The caller is responsible for closing the DB.
 func OpenIndex(root string) (*sql.DB, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -134,17 +139,9 @@ func OpenIndex(root string) (*sql.DB, error) {
 		return nil, fmt.Errorf("cannot create index directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+ConnPragmas)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open index db: %w", err)
-	}
-
-	// busy_timeout must be set first so that the subsequent PRAGMA
-	// journal_mode = WAL (which acquires a write lock) retries when
-	// another process is concurrently initialising the same database.
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("cannot set busy timeout: %w", err)
 	}
 
 	// WAL mode allows concurrent readers even when a writer is active.
@@ -161,23 +158,21 @@ func OpenIndex(root string) (*sql.DB, error) {
 	}
 
 	// Check stored schema version before applying any DDL.
-	// If the index was built with a different version, refuse to open it so
-	// the caller can surface a clear "run --rebuild" message.
-	var storedVersionStr string
-	err = db.QueryRow(`SELECT value FROM meta WHERE key = 'version'`).Scan(&storedVersionStr)
-	if err != nil && err != sql.ErrNoRows {
+	stored, err := storedVersion(db)
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("cannot read meta version: %w", err)
+		return nil, err
 	}
-	if storedVersionStr != "" {
-		stored, convErr := strconv.Atoi(storedVersionStr)
-		if convErr != nil {
+	if stored > indexVersion {
+		// Refuse rather than rebuild, so that two installed versions of the
+		// binary do not keep wiping each other's index.
+		db.Close()
+		return nil, &SchemaMismatchError{Stored: stored, Current: indexVersion}
+	}
+	if stored != 0 && stored < indexVersion {
+		if err := upgradeIndex(db, absRoot); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("cannot parse meta version %q: %w", storedVersionStr, convErr)
-		}
-		if stored != indexVersion {
-			db.Close()
-			return nil, &SchemaMismatchError{Stored: stored, Current: indexVersion}
+			return nil, err
 		}
 	}
 
@@ -193,6 +188,77 @@ func OpenIndex(root string) (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+// storedVersion returns the schema version recorded in the index, or 0 when
+// the index is brand new.
+func storedVersion(db *sql.DB) (int, error) {
+	var raw string
+	err := db.QueryRow(`SELECT value FROM meta WHERE key = 'version'`).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("cannot read meta version: %w", err)
+	}
+	version, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("cannot parse meta version %q: %w", raw, err)
+	}
+	return version, nil
+}
+
+// upgradeIndex re-creates the tables of an outdated index and re-indexes
+// absRoot. The index is derived data, so rebuilding replaces migrations. It
+// re-indexes right away because callers using --no-refresh would otherwise
+// query an empty index. The new version is written last: an interrupted
+// upgrade is simply redone on the next open.
+func upgradeIndex(db *sql.DB, absRoot string) error {
+	lock, err := acquireRepoRefreshLock(absRoot)
+	if err != nil {
+		return fmt.Errorf("cannot upgrade index: %w", err)
+	}
+	defer lock.Unlock() //nolint:errcheck
+
+	// Another process may have upgraded while we waited for the lock.
+	stored, err := storedVersion(db)
+	if err != nil {
+		return err
+	}
+	if stored >= indexVersion {
+		return nil
+	}
+
+	// Keep the old data if there is nothing to rebuild it from.
+	if _, err := os.Stat(absRoot); err != nil {
+		return fmt.Errorf("cannot upgrade index: %w (%w)",
+			&SchemaMismatchError{Stored: stored, Current: indexVersion}, err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("cannot upgrade index: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Child tables go before files, which they reference.
+	if _, err := tx.Exec(`
+		DROP TABLE IF EXISTS symbols_fts;
+		DROP TABLE IF EXISTS symbols;
+		DROP TABLE IF EXISTS refs;
+		DROP TABLE IF EXISTS imports;
+		DROP TABLE IF EXISTS files;
+		DELETE FROM meta WHERE key = 'last_indexed_at';` + schema); err != nil {
+		return fmt.Errorf("cannot upgrade index: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("cannot upgrade index: %w", err)
+	}
+
+	if _, err := Run(absRoot, db); err != nil {
+		return fmt.Errorf("cannot upgrade index: %w", err)
+	}
+	return setMeta(db, absRoot)
 }
 
 // GetLastIndexedAt returns the UTC time at which the index was last written by
@@ -247,11 +313,6 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 		return fmt.Errorf("WriteFile begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-
-	// Enable FK enforcement inside this connection/transaction.
-	if _, err := tx.Exec(`PRAGMA foreign_keys = ON`); err != nil {
-		return fmt.Errorf("WriteFile pragma: %w", err)
-	}
 
 	// Delete the file row — FK cascade removes its symbols automatically.
 	if _, err := tx.Exec(`DELETE FROM files WHERE path = ?`, rel); err != nil {
@@ -336,10 +397,6 @@ func PruneFiles(db *sql.DB, deleted []string) error {
 		return fmt.Errorf("PruneFiles begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-
-	if _, err := tx.Exec(`PRAGMA foreign_keys = ON`); err != nil {
-		return fmt.Errorf("PruneFiles pragma: %w", err)
-	}
 
 	stmt, err := tx.Prepare(`DELETE FROM files WHERE path = ?`)
 	if err != nil {

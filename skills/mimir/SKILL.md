@@ -81,14 +81,14 @@ mimir tree <path> --depth 3           # Directory structure with symbol counts
 
 `.py` `.pyw` `.js` `.jsx` `.mjs` `.cjs` `.ts` `.mts` `.cts` `.tsx` `.go` `.cs` `.rs` `.swift`
 
-All other file types are silently skipped. Dot-directories (`.git`, `.venv`), `node_modules`, and `vendor` are always skipped.
+All other file types are silently skipped. Dot-directories (`.git`, `.venv`), `node_modules`, and `vendor` are always skipped, as are untracked files matched by `.gitignore`.
 
 ## Key Behaviors
 
 - **Incremental indexing** — only changed files are re-parsed (mtime+size check)
 - **Auto-refresh** — query commands auto-reindex if index is >10s stale. Use `--no-refresh` to skip
 - **JSON output** — all commands support `--json` for piping to `jq`
-- **Schema versioned** — if schema changed, run `mimir index --rebuild <path>`
+- **Schema versioned** — indexes from older versions are rebuilt automatically on first use
 
 ## Recommended Workflows
 

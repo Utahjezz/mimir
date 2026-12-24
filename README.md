@@ -407,7 +407,7 @@ mimir report ./myrepo --json | jq '.Languages'
 
 ## How It Works
 
-1. **Walk** — directory tree skipping dot-dirs (`.git`, `.env`, …) and `node_modules`/`vendor`
+1. **Walk** — directory tree skipping dot-dirs (`.git`, `.env`, …), `node_modules`/`vendor`, and untracked files ignored by git
 2. **Stat-skip** — compare mtime+size against stored `FileMeta`; skip if unchanged
 3. **Parse** — tree-sitter extracts symbols, call references, and import/using statements per file
 4. **Write** — single collector goroutine writes to SQLite (no locking errors)

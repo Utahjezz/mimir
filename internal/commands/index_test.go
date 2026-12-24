@@ -177,10 +177,10 @@ func TestRunIndex_JSONOutput(t *testing.T) {
 
 // --- schema mismatch warning ---
 
-// plantStaleIndex creates a real SQLite DB file at the XDG path for root and
-// writes a meta table with a version one below the current indexVersion. This
-// simulates an index that was built with an older binary.
-func plantStaleIndex(t *testing.T, root string) {
+// plantIndexVersion creates a real SQLite DB file at the XDG path for root and
+// writes a meta table with the given schema version. This simulates an index
+// that was built with a different binary.
+func plantIndexVersion(t *testing.T, root string, version int) {
 	t.Helper()
 
 	absRoot, err := filepath.Abs(root)
@@ -205,8 +205,7 @@ func plantStaleIndex(t *testing.T, root string) {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create meta: %v", err)
 	}
-	staleVersion := 1 // always older than current indexVersion (≥ 3)
-	if _, err := db.Exec(`INSERT INTO meta (key, value) VALUES ('version', ?)`, fmt.Sprintf("%d", staleVersion)); err != nil {
+	if _, err := db.Exec(`INSERT INTO meta (key, value) VALUES ('version', ?)`, fmt.Sprintf("%d", version)); err != nil {
 		t.Fatalf("insert stale version: %v", err)
 	}
 }
@@ -216,11 +215,11 @@ func TestRunIndex_SchemaMismatch_ReturnsActionableMessage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 	root := t.TempDir()
 
-	plantStaleIndex(t, root)
+	plantIndexVersion(t, root, indexer.SchemaVersion()+1)
 
 	err := runIndexCmd(t, root, false)
 	if err == nil {
-		t.Fatal("expected error for stale schema, got nil")
+		t.Fatal("expected error for newer schema, got nil")
 	}
 
 	msg := err.Error()
@@ -237,9 +236,9 @@ func TestRunIndex_RebuildClearsSchemaMismatch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 	root := t.TempDir()
 
-	plantStaleIndex(t, root)
+	plantIndexVersion(t, root, indexer.SchemaVersion()+1)
 
-	// --rebuild must drop the stale index and succeed.
+	// --rebuild must drop the mismatched index and succeed.
 	if err := runIndexCmd(t, root, true); err != nil {
 		t.Errorf("--rebuild after schema mismatch: unexpected error: %v", err)
 	}

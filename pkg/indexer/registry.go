@@ -244,6 +244,13 @@ var registeredImportLanguages = []struct {
 		},
 	},
 	{
+		name: "rust",
+		importDefinition: importDefinition{
+			language:    rust.Language,
+			importQuery: rust.ImportQueries,
+		},
+	},
+	{
 		name: "swift",
 		importDefinition: importDefinition{
 			language:    swift.Language,

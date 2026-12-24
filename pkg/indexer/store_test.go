@@ -637,20 +637,17 @@ func openRawDB(t *testing.T, root string) *sql.DB {
 	return db
 }
 
-func TestOpenIndex_SchemaMismatch_ReturnsError(t *testing.T) {
+func TestOpenIndex_NewerSchema_ReturnsError(t *testing.T) {
 	root := t.TempDir()
 	raw := openRawDB(t, root)
 
-	// Bootstrap a minimal schema and write a stale version into meta.
+	// Bootstrap a minimal schema and write a newer version into meta.
 	if _, err := raw.Exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create meta table: %v", err)
 	}
-	staleVersion := indexVersion - 1
-	if staleVersion < 1 {
-		staleVersion = 1
-	}
-	if _, err := raw.Exec(`INSERT INTO meta (key, value) VALUES ('version', ?)`, fmt.Sprintf("%d", staleVersion)); err != nil {
-		t.Fatalf("insert stale version: %v", err)
+	newerVersion := indexVersion + 1
+	if _, err := raw.Exec(`INSERT INTO meta (key, value) VALUES ('version', ?)`, fmt.Sprintf("%d", newerVersion)); err != nil {
+		t.Fatalf("insert newer version: %v", err)
 	}
 	raw.Close()
 
@@ -658,15 +655,15 @@ func TestOpenIndex_SchemaMismatch_ReturnsError(t *testing.T) {
 	db, err := OpenIndex(root)
 	if err == nil {
 		db.Close()
-		t.Fatal("expected error for stale schema version, got nil")
+		t.Fatal("expected error for newer schema version, got nil")
 	}
 
 	var mismatch *SchemaMismatchError
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("expected *SchemaMismatchError, got: %v", err)
 	}
-	if mismatch.Stored != staleVersion {
-		t.Errorf("Stored: got %d, want %d", mismatch.Stored, staleVersion)
+	if mismatch.Stored != newerVersion {
+		t.Errorf("Stored: got %d, want %d", mismatch.Stored, newerVersion)
 	}
 	if mismatch.Current != indexVersion {
 		t.Errorf("Current: got %d, want %d", mismatch.Current, indexVersion)
