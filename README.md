@@ -13,11 +13,12 @@ mimir dead ./myrepo --unexported
 
 ## Features
 
-- **10 CLI commands + workspace sub-commands** — index, search, symbol lookup, cross-reference tracing, import tracking, dead-code detection, file tree, report; plus `workspace` to manage named collections of repos and declare cross-repo symbol links
+- **Code exploration from the CLI** — search, symbol lookup, callers and callees, imports, impact of a branch, dead code, dependency graph, file tree, report; plus `workspace` to manage named collections of repos and declare cross-repo symbol links
 - **8 languages** — Go, JavaScript, TypeScript, TSX, Python, C#, Rust, Swift
+- **Resolved calls** — Go, JavaScript, TypeScript and Python calls are matched to their definition through imports and types, not only by name ([details](#how-calls-are-matched))
 - **Incremental re-index** — mtime+size stat-skip; only changed files are re-parsed
 - **Auto-refresh** — query commands transparently re-index stale files; no manual `mimir index` needed between edits
-- **`--json` on every command** — pipe to `jq` or consume programmatically
+- **`--json` on every query command** except `symbols` — pipe to `jq` or consume programmatically
 - **Single binary** — requires Go 1.26+ and a C compiler (CGO, via tree-sitter)
 - **FTS5 full-text search** — plain `--fuzzy` queries are tokenized, softly matched across symbol names + body snippets, and normalized for common technical aliases/abbreviations; raw FTS operator queries pass through unchanged
 - **Dot-notation** — `Class.method`, `*.method`, `Class.*` in `--name` / `--like`
@@ -76,6 +77,9 @@ mimir callers ./myrepo NewMuncher
 
 # 6. What's never called?
 mimir dead ./myrepo --unexported
+
+# 7. What can the changes of this branch affect?
+mimir impact ./myrepo --diff main
 ```
 
 ---
@@ -95,8 +99,10 @@ mimir dead ./myrepo --unexported
 | `callers` | `mimir callers <root> <symbol>` | All call sites that invoke a symbol |
 | `context` | `mimir context <root> <symbol>` | A symbol's code, callers and callees in one call |
 | `dead` | `mimir dead <root> [flags]` | Symbols with no recorded callers |
+| `graph` | `mimir graph <root> [flags]` | Dependency graph between packages, as Mermaid or JSON |
 | `impact` | `mimir impact [root] --diff <base> [flags]` | What the changes since a branch or commit can affect: broken calls, callers, test files |
 | `impact simulate` | `mimir impact simulate <root> --symbol <name> --change <descriptor> [flags]` | Counterfactual blast-radius, risk score, and planning signals before refactors |
+| `setup` | `mimir setup` | Install the agent skill or the OpenCode tool, step by step |
 
 ### `mimir search` flags
 
@@ -119,6 +125,16 @@ mimir dead ./myrepo --unexported
 --file   <str>   Filter by file path substring
 --json          Output as JSON
 --no-refresh    Skip automatic re-index before querying
+```
+
+### `mimir callers` flags
+
+```
+--depth  <N>     Levels of callers to follow (0 = unlimited, default 2)
+--file   <path>  Only the definition in this file, relative to the root
+--all            Also list name-only matches in files that do not import the symbol
+--json           Output as JSON
+--no-refresh     Skip automatic re-index before querying
 ```
 
 ### `mimir context` flags
@@ -146,8 +162,23 @@ mimir dead ./myrepo --unexported
 --caller  <str>   Filter by caller symbol name
 --callee  <str>   Filter by callee name
 --file    <str>   Filter by caller file path
+--hotspot         Print the most-called symbols defined in the repository
+--limit   <N>     Number of results for --hotspot (default 20)
+--workspace <name>  Fan out across all repos in the named workspace
 --json           Output as JSON
 --no-refresh     Skip automatic re-index before querying
+```
+
+### `mimir graph` flags
+
+```
+--focus     <str>   Only packages matching this substring
+--exclude   <str>   Leave out packages matching this substring
+--min-calls <N>     Minimum number of calls to show an edge (0 = no limit)
+--depth     <N>     Limit traversal depth (0 = unlimited)
+--workspace <name>  Add the cross-repo links of this workspace
+--format    <str>   mermaid (default) or json; --json is a shorthand
+--no-refresh        Skip automatic re-index before building the graph
 ```
 
 ### `mimir impact` flags
@@ -239,6 +270,8 @@ mimir workspace show
 |---------|--------|-------------|
 | `workspace create` | `mimir workspace create <name>` | Create a new workspace |
 | `workspace use` | `mimir workspace use <name>` | Set the active workspace |
+| `workspace list` | `mimir workspace list` | List all workspaces |
+| `workspace delete` | `mimir workspace delete <name> --confirm` | Permanently delete a workspace |
 | `workspace add` | `mimir workspace add <path> [workspace]` | Add a repository to a workspace |
 | `workspace remove` | `mimir workspace remove <path> [workspace]` | Remove a repository from a workspace |
 | `workspace show` | `mimir workspace show [workspace]` | List repositories in a workspace |
@@ -364,7 +397,7 @@ mimir workspace unlink 3
 
 ## Auto-refresh
 
-Query commands (`search`, `report`, `refs`, `tree`, `callers`, `dead`, `symbol`) automatically re-index the repository when the index is older than the refresh threshold (default **10 seconds**). This means you rarely need to run `mimir index` manually between edits.
+Query commands automatically re-index the repository when the index is older than the refresh threshold (default **10 seconds**). This means you rarely need to run `mimir index` manually between edits.
 
 ```bash
 # Edit a file, then query immediately — auto-refresh picks up the change
@@ -394,18 +427,26 @@ mimir --refresh-threshold=5m  search . --name "Foo"   # re-index at most once pe
 
 ## Supported Languages
 
-| Language | Extensions |
-|----------|-----------|
-| Go | `.go` |
-| JavaScript | `.js` `.jsx` `.mjs` `.cjs` |
-| TypeScript | `.ts` `.mts` `.cts` |
-| TSX | `.tsx` |
-| Python | `.py` `.pyw` |
-| C# | `.cs` |
-| Rust | `.rs` |
-| Swift | `.swift` |
+| Language | Extensions | Calls matched by |
+|----------|-----------|------------------|
+| Go | `.go` | imports and types |
+| JavaScript | `.js` `.jsx` `.mjs` `.cjs` | imports and types |
+| TypeScript | `.ts` `.mts` `.cts` | imports and types |
+| TSX | `.tsx` | imports and types |
+| Python | `.py` `.pyw` | imports and types |
+| C# | `.cs` | name |
+| Rust | `.rs` | name |
+| Swift | `.swift` | name |
 
 Files with any other extension are silently skipped.
+
+### How calls are matched
+
+In Go, JavaScript, TypeScript and Python, mimir follows imports, receivers, declared types and function results to find the definition a call refers to. Two methods with the same name on different types are kept apart, and `Type.Method` picks one of them.
+
+Some calls cannot be resolved this way, such as those on a value of unknown type. They are matched by name and marked `[name-only]`: the call may refer to something else with the same name. All calls in C#, Rust and Swift are matched by name.
+
+In Python, pytest fixtures are linked to the tests that request them, so `callers` and `impact --diff` on a fixture show those tests.
 
 ---
 
@@ -417,7 +458,7 @@ Files with any other extension are silently skipped.
 
 ## JSON Output
 
-Every command supports `--json` for scripting:
+Every query command except `symbols` supports `--json` for scripting:
 
 ```bash
 # Count dead unexported functions
@@ -492,7 +533,13 @@ pkg/workspace/          ← workspace library: store, config, repository, index
 
 ## Claude Code Skill
 
-Mimir ships with a [Claude Code](https://claude.com/claude-code) skill so that Claude can use mimir to explore any codebase. After installing the binary, run:
+Mimir ships with a [Claude Code](https://claude.com/claude-code) skill so that Claude can use mimir to explore any codebase. To add it to one project, run this in the project and choose Skill, Project, Claude Code:
+
+```bash
+mimir setup
+```
+
+To add it to every project, run this from a clone of this repository:
 
 ```bash
 bash skills/install.sh
@@ -511,6 +558,7 @@ Once installed, Claude can use mimir commands directly during conversations. Typ
 | "who calls this function?" | `mimir callers` with depth traversal |
 | "what does this file import?" | `mimir imports --file` |
 | "who imports this module?" | `mimir imports --module` |
+| "what does this branch affect?" | `mimir impact --diff` |
 | "show dead code" | `mimir dead --unexported` |
 | "trace the call graph" | `mimir refs --caller` + `mimir callers` |
 | "explore this codebase" | Full orientation workflow (index → report → tree → hotspots) |
