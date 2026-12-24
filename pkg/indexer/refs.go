@@ -57,7 +57,7 @@ func SearchRefs(db *sql.DB, q RefQuery) ([]RefRow, error) {
 		conds = append(conds, "target_type NOT LIKE '"+maybeField+"%'")
 	}
 
-	query := `SELECT id, caller_file, caller_name, callee_name, line, caller_parent, target_pkg, target_type FROM refs`
+	query := `SELECT id, caller_file, caller_name, callee_name, line, caller_parent, target_pkg, target_type, target_path FROM refs`
 	if len(conds) > 0 {
 		query += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -73,7 +73,7 @@ func SearchRefs(db *sql.DB, q RefQuery) ([]RefRow, error) {
 	for rows.Next() {
 		var r RefRow
 		if err := rows.Scan(&r.ID, &r.CallerFile, &r.CallerName, &r.CalleeName, &r.Line,
-			&r.CallerParent, &r.Target.Pkg, &r.Target.Type); err != nil {
+			&r.CallerParent, &r.Target.Pkg, &r.Target.Type, &r.Target.Path); err != nil {
 			return nil, fmt.Errorf("SearchRefs scan: %w", err)
 		}
 		results = append(results, r)

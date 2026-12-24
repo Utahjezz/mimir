@@ -88,7 +88,7 @@ type B struct{}
 func target() {}
 func (a A) Run() { target() }
 func (b B) Run() {}
-func callsSomeRun() { B{}.Run() }
+func callsSomeRun(r interface{ Run() }) { r.Run() }
 func outer() { callsSomeRun() }
 `
 

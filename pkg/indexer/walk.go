@@ -285,10 +285,10 @@ func processJob(
 
 	lang := extensionLanguage(job.ext)
 
-	calls, err := ExtractCalls(lang, code)
+	calls, facts, err := extractCalls(lang, code)
 	if err != nil {
 		// Non-fatal: log and continue without call sites for this file.
-		calls = nil
+		calls, facts = nil, nil
 	}
 
 	imports, err := ExtractImports(lang, code)
@@ -308,6 +308,7 @@ func processJob(
 			Symbols:   symbols,
 			Calls:     calls,
 			Imports:   imports,
+			GoFacts:   facts,
 		},
 		wasAdded: stored.Hash == "",
 	}

@@ -4,7 +4,7 @@ import "time"
 
 // indexVersion is bumped when the on-disk format changes in a breaking way,
 // or when existing indexes hold wrong data and must be rebuilt.
-const indexVersion = 12
+const indexVersion = 13
 
 // SchemaVersion returns the current index schema version.
 // Exposed so CLI commands can print it alongside the binary version.
@@ -49,6 +49,7 @@ type FileEntry struct {
 	Symbols   []SymbolInfo `json:"symbols"`
 	Calls     []CallSite   `json:"calls,omitempty"`
 	Imports   []ImportSite `json:"imports,omitempty"`
+	GoFacts   []GoFact     `json:"-"`
 }
 
 // FileError records a per-file failure during indexing.

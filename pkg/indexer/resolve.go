@@ -9,9 +9,13 @@ package indexer
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,11 +29,16 @@ import (
 //	either   "T"    a method on a value of type T from that package
 //	either   "=T"   a field of T, unless T has a method with that name
 //
+// If Path is set, the call is on the value it leads to from there, such as
+// ".New().client" or ".items[]"; "()1" is the second result of a call. GoFacts
+// say which types that goes through.
+//
 // ExtractCalls does not know the file's path, so it reports the file's own
 // package as "."; WriteFile expands it to "./dir".
 type CallTarget struct {
 	Pkg  string
 	Type string
+	Path string
 }
 
 const (
@@ -40,12 +49,20 @@ const (
 // Resolver finds the definitions a reference can refer to. It caches lookups
 // and must not outlive a re-index.
 type Resolver struct {
-	db      *sql.DB
-	modules map[string]string // directory → Go module path
-	defs    map[string][]SymbolRow
-	results map[resolverKey]resolution
-	imports map[string][]string // file → packages it can use directly
+	db       *sql.DB
+	modules  map[string]string // directory → Go module path
+	defs     map[string][]SymbolRow
+	results  map[resolverKey]resolution
+	imports  map[string][]string // file → packages it can use directly
+	packages map[string]string   // directory → import path
+	facts    map[factKey][]goFactRow
+	members  map[factKey][]goType
+	err      error // first failure to read facts
 }
+
+type factKey struct{ pkg, parent, name string }
+
+type goFactRow struct{ file, types string }
 
 type resolverKey struct {
 	name   string
@@ -75,11 +92,14 @@ func NewResolver(db *sql.DB) (*Resolver, error) {
 		modules[dir] = module
 	}
 	return &Resolver{
-		db:      db,
-		modules: modules,
-		defs:    make(map[string][]SymbolRow),
-		results: make(map[resolverKey]resolution),
-		imports: make(map[string][]string),
+		db:       db,
+		modules:  modules,
+		defs:     make(map[string][]SymbolRow),
+		results:  make(map[resolverKey]resolution),
+		imports:  make(map[string][]string),
+		packages: make(map[string]string),
+		facts:    make(map[factKey][]goFactRow),
+		members:  make(map[factKey][]goType),
 	}, rows.Err()
 }
 
@@ -98,7 +118,7 @@ func (r *Resolver) Definitions(name string) ([]SymbolRow, error) {
 
 // inPackageOf reports whether file belongs to, or imports, the Go package of
 // one of defs. Calls from anywhere else can only reach defs indirectly, through
-// an interface, a struct field or a function result.
+// an interface, for example.
 func (r *Resolver) inPackageOf(file string, defs []SymbolRow) (bool, error) {
 	if r.imports[file] == nil {
 		rows, err := SearchImports(r.db, ImportQuery{FilePath: file})
@@ -132,14 +152,15 @@ func (r *Resolver) Candidates(ref RefRow) (defs []SymbolRow, exact bool, err err
 		return nil, false, err
 	}
 	defs, exact = r.resolve(key, all)
+	if r.err != nil {
+		return nil, false, r.err
+	}
 	r.results[key] = resolution{defs, exact}
 	return defs, exact, nil
 }
 
 func (r *Resolver) resolve(key resolverKey, all []SymbolRow) ([]SymbolRow, bool) {
-	var sameLanguage, methods, matches []SymbolRow
-	typ, field := strings.CutPrefix(key.target.Type, maybeField)
-	moduleKnown := true
+	var sameLanguage, methods []SymbolRow
 	for _, d := range all {
 		if isGoFile(d.FilePath) != key.isGo {
 			continue // Go never calls another language by name, nor the reverse
@@ -148,31 +169,183 @@ func (r *Resolver) resolve(key resolverKey, all []SymbolRow) ([]SymbolRow, bool)
 		if d.Parent != "" {
 			methods = append(methods, d)
 		}
-		if key.target.Pkg != "" && d.Parent == typ {
-			in, known := r.inPackage(d.FilePath, key.target.Pkg)
-			if in {
-				matches = append(matches, d)
-			}
-			moduleKnown = moduleKnown && known
-		}
 	}
 
+	target := key.target
 	switch {
-	case len(matches) > 0:
-		return matches, true
-	case field:
-		return nil, true
-	case key.target == CallTarget{} || !moduleKnown:
+	case target == CallTarget{}:
 		return sameLanguage, false
-	case key.target.Type == "":
-		return nil, true // a function defined outside the index
-	case key.target.Pkg == "testing" && key.target.Type != "TB":
-		return nil, true // t.Run and friends: concrete types, and very common
-	default:
-		// Either the type is unknown, or it has no such method itself: it may
-		// be an interface or get the method from an embedded type.
-		return methods, false
+	case target.Type == "" && target.Path == "":
+		matches, known := r.definedIn(sameLanguage, target)
+		if !known {
+			return sameLanguage, false
+		}
+		return matches, true // none: a function defined outside the index
 	}
+
+	typ, field := strings.CutPrefix(target.Type, maybeField)
+	target.Type = typ
+	receiver, ok := r.eval(goType{CallTarget: target}, 0)
+	if ok && receiver.Elems == 0 {
+		if receiver.Pkg == "testing" && receiver.Type != "TB" {
+			return nil, true // t.Run and friends: concrete types, and very common
+		}
+		for _, t := range r.lineage(receiver) {
+			if matches, _ := r.definedIn(methods, t); len(matches) > 0 {
+				return matches, true
+			}
+			if r.fact(t, key.name) != nil {
+				return nil, true // a field holding a function
+			}
+			if r.fact(t, key.name+"()") != nil {
+				break // an interface method: any implementation
+			}
+		}
+	}
+	if field {
+		return nil, true
+	}
+	if !ok && target.Type == "" && strings.Count(target.Path, ".") == 1 && !strings.HasSuffix(target.Path, ")") {
+		return sameLanguage, false // x in x.f may be a package after all
+	}
+	// The type is unknown, outside the index, or an interface.
+	return methods, false
+}
+
+// definedIn returns the defs that belong to a type or, if t.Type is empty, to
+// a package. known is false if a missing go.mod may hide some.
+func (r *Resolver) definedIn(defs []SymbolRow, t CallTarget) (matches []SymbolRow, known bool) {
+	known = true
+	for _, d := range defs {
+		if d.Parent != t.Type {
+			continue
+		}
+		in, ok := r.inPackage(d.FilePath, t.Pkg)
+		if in {
+			matches = append(matches, d)
+		}
+		known = known && ok
+	}
+	return matches, known || len(matches) > 0
+}
+
+// fact returns the types recorded for name in a type or, if t.Type is empty,
+// in a package. It returns nil if there is no such fact, or if files that are
+// built for different platforms disagree.
+func (r *Resolver) fact(t CallTarget, name string) []goType {
+	key := factKey{t.Pkg, t.Type, name}
+	if types, ok := r.members[key]; ok {
+		return types
+	}
+	var types []goType
+	seen := make(map[string]bool)
+	for _, row := range r.factRows(t.Type, name) {
+		if in, _ := r.inPackage(row.file, t.Pkg); !in || seen[row.types] {
+			continue
+		}
+		seen[row.types] = true
+		if len(seen) > 1 && name != "" {
+			types = []goType{{}}
+			break
+		}
+		for text := range strings.SplitSeq(row.types, ",") {
+			typ := parseGoType(text)
+			if typ.Pkg == "." {
+				typ.Pkg = "./" + path.Dir(filepath.ToSlash(row.file))
+			}
+			types = append(types, typ)
+		}
+	}
+	r.members[key] = types
+	return types
+}
+
+func (r *Resolver) factRows(parent, name string) []goFactRow {
+	key := factKey{parent: parent, name: name}
+	if rows, ok := r.facts[key]; ok {
+		return rows
+	}
+	var facts []goFactRow
+	rows, err := r.db.Query(`SELECT file_path, types FROM go_facts WHERE name = ? AND parent = ?`, name, parent)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() && err == nil {
+			var f goFactRow
+			err = rows.Scan(&f.file, &f.types)
+			facts = append(facts, f)
+		}
+		err = errors.Join(err, rows.Err())
+	}
+	if err != nil && r.err == nil {
+		r.err = fmt.Errorf("Resolver facts: %w", err)
+	}
+	r.facts[key] = facts
+	return facts
+}
+
+// lineage returns t followed by the types it is an alias of and the types it
+// embeds, nearest first, which is the order Go looks up methods and fields in.
+func (r *Resolver) lineage(t goType) []CallTarget {
+	line := []CallTarget{t.CallTarget}
+	for i := 0; i < len(line) && len(line) < 50; i++ {
+		for _, name := range []string{"=", ""} {
+			for _, next := range r.fact(line[i], name) {
+				if next.Pkg != "" && next.Elems == 0 && !slices.Contains(line, next.CallTarget) {
+					line = append(line, next.CallTarget)
+				}
+			}
+		}
+	}
+	return line
+}
+
+var goPathStep = regexp.MustCompile(`\[\]|\.([^.()\[\]]+)(\(\))?(\d*)`)
+
+// eval follows t.Path and returns the type it leads to, if it is known.
+func (r *Resolver) eval(t goType, depth int) (goType, bool) {
+	if depth > 20 { // var a = b; var b = a
+		return goType{}, false
+	}
+	at := goType{CallTarget: CallTarget{Pkg: t.Pkg, Type: t.Type}, Elems: t.Elems}
+	for _, step := range goPathStep.FindAllStringSubmatch(t.Path, -1) {
+		if step[0] == "[]" {
+			if at.Elems == 0 {
+				for _, owner := range r.lineage(at) {
+					if under := r.fact(owner, "~"); under != nil {
+						at = under[0]
+						break
+					}
+				}
+			}
+			if at.Elems == 0 {
+				return goType{}, false
+			}
+			at.Elems--
+			continue
+		}
+		if at.Elems > 0 {
+			return goType{}, false
+		}
+		var types []goType
+		for _, owner := range r.lineage(at) {
+			if types = r.fact(owner, step[1]+step[2]); types != nil {
+				break
+			}
+		}
+		if types == nil && at.Type == "" && step[2] != "" && step[3] == "" {
+			at.Type = step[1] // not a known function: maybe a conversion T(x)
+			continue
+		}
+		index, _ := strconv.Atoi(step[3])
+		if index >= len(types) {
+			return goType{}, false
+		}
+		var ok bool
+		if at, ok = r.eval(types[index], depth+1); !ok {
+			return goType{}, false
+		}
+	}
+	return at, at.Pkg != "" && at.Type != "" && at.Type != unknownType
 }
 
 // inPackage reports whether file belongs to the Go package pkg. known is
@@ -182,16 +355,26 @@ func (r *Resolver) inPackage(file, pkg string) (in, known bool) {
 	if local, ok := strings.CutPrefix(pkg, "./"); ok {
 		return local == dir, true
 	}
+	importPath, cached := r.packages[dir]
+	if !cached {
+		importPath = r.importPath(dir)
+		r.packages[dir] = importPath
+	}
+	return pkg == importPath && pkg != "", importPath != ""
+}
+
+// importPath returns the import path of a directory, or "" without a go.mod.
+func (r *Resolver) importPath(dir string) string {
 	for modDir := dir; ; modDir = path.Dir(modDir) {
 		if module, ok := r.modules[modDir]; ok {
 			rel := dir
 			if modDir != "." {
 				rel = strings.TrimPrefix(dir, modDir)
 			}
-			return pkg == path.Join(module, rel), true
+			return path.Join(module, rel)
 		}
 		if modDir == "." {
-			return false, false
+			return ""
 		}
 	}
 }
