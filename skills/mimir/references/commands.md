@@ -319,7 +319,7 @@ mimir dead <root> [--type <type>] [--file <path>] [--unexported] [--no-refresh] 
 | `--file <str>` | Filter by file path substring |
 | `--unexported` | Only unexported symbols (reduces false positives from public APIs) |
 
-**Warning:** Go calls are resolved, but calls through interfaces or on types from outside the index, and all calls in other languages, match by name only. Methods that an indexed interface requires are never reported. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
+**Warning:** Go calls are resolved, but calls through interfaces or on types from outside the index, and all calls in other languages, match by name only. Methods that a Go interface in the index requires are never reported. In JavaScript and TypeScript, functions that only a framework calls (Next.js pages, NestJS endpoints) are reported, and so are default exports imported under another name: check for those before deleting anything. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
 
 ## Symbol Types
 

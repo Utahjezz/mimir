@@ -225,6 +225,10 @@ func extractCalls(lang string, code []byte) ([]CallSite, []GoFact, error) {
 		for _, site := range sites {
 			calls = append(calls, site.CallSite)
 		}
+		switch lang {
+		case "javascript", "typescript", "tsx":
+			calls = append(calls, jsValueRefs(tree, code)...)
+		}
 		return calls, nil, nil
 	}
 
