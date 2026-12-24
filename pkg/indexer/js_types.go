@@ -293,9 +293,7 @@ func (s *jsScope) expr(n *tree_sitter.Node) goType {
 			return b.typ
 		}
 	case "member_expression":
-		if s.importCall(n.ChildByFieldName("object")) == "" {
-			return jsStep(s.expr(n.ChildByFieldName("object")), "."+s.fieldText(n, "property"))
-		}
+		return s.memberExpr(n, s.expr(n.ChildByFieldName("object")))
 	case "subscript_expression":
 		object := s.expr(n.ChildByFieldName("object"))
 		if key := s.stringText(n.ChildByFieldName("index")); key != "" {
@@ -343,7 +341,9 @@ func (s *jsScope) callExpr(n *tree_sitter.Node) goType {
 			return b.typ
 		}
 	case "member_expression":
-		if list := s.expr(fn.ChildByFieldName("object")); list.Elems > 0 {
+		// Evaluated once: twice for each call would take 2^n steps in a chain of n.
+		list := s.expr(fn.ChildByFieldName("object"))
+		if list.Elems > 0 {
 			switch lost, known := jsArrayMethods[s.fieldText(fn, "property")]; {
 			case !known:
 				return goType{}
@@ -352,8 +352,17 @@ func (s *jsScope) callExpr(n *tree_sitter.Node) goType {
 			}
 			return list
 		}
+		return jsStep(s.memberExpr(fn, list), "()")
 	}
 	return jsStep(s.expr(fn), "()")
+}
+
+// memberExpr returns the type of a member expression on a value of type object.
+func (s *jsScope) memberExpr(n *tree_sitter.Node, object goType) goType {
+	if s.importCall(n.ChildByFieldName("object")) != "" {
+		return goType{}
+	}
+	return jsStep(object, "."+s.fieldText(n, "property"))
 }
 
 // function returns the function that a binding declares, or nil.

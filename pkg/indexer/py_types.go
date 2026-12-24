@@ -87,15 +87,7 @@ func (s *pyFile) expr(n *tree_sitter.Node) goType {
 		}
 		return goType{CallTarget: CallTarget{Pkg: jsSelf, Type: s.text(n)}}
 	case "attribute":
-		object, name := s.expr(n.ChildByFieldName("object")), s.field(n, "attribute")
-		if object.Type == "*" && object.Path == "" && s.modules[object.Pkg+"."+name] {
-			object.Pkg += "." + name
-			return object
-		}
-		if name == "__class__" {
-			return classOf(object)
-		}
-		return pyStep(object, "."+name)
+		return s.attribute(s.expr(n.ChildByFieldName("object")), s.field(n, "attribute"))
 	case "call":
 		return s.callExpr(n)
 	case "subscript":
@@ -145,7 +137,20 @@ func (s *pyFile) expr(n *tree_sitter.Node) goType {
 	return goType{}
 }
 
+// attribute returns the type of object.name.
+func (s *pyFile) attribute(object goType, name string) goType {
+	if object.Type == "*" && object.Path == "" && s.modules[object.Pkg+"."+name] {
+		object.Pkg += "." + name
+		return object
+	}
+	if name == "__class__" {
+		return classOf(object)
+	}
+	return pyStep(object, "."+name)
+}
+
 func (s *pyFile) callExpr(n *tree_sitter.Node) goType {
+	var t goType
 	fn, args := n.ChildByFieldName("function"), namedChildren(n.ChildByFieldName("arguments"))
 	switch fn.Kind() {
 	case "identifier":
@@ -166,7 +171,9 @@ func (s *pyFile) callExpr(n *tree_sitter.Node) goType {
 			}
 		}
 	case "attribute":
-		if list := s.expr(fn.ChildByFieldName("object")); list.Elems > 0 {
+		// Evaluated once: twice for each call would take 2^n steps in a chain of n.
+		list := s.expr(fn.ChildByFieldName("object"))
+		if list.Elems > 0 {
 			switch lost, known := jsArrayMethods[s.field(fn, "attribute")]; {
 			case !known:
 				return goType{}
@@ -175,8 +182,11 @@ func (s *pyFile) callExpr(n *tree_sitter.Node) goType {
 			}
 			return list
 		}
+		t = s.attribute(list, s.field(fn, "attribute"))
 	}
-	t := s.expr(fn)
+	if fn.Kind() != "attribute" {
+		t = s.expr(fn)
+	}
 	if t.Path == "" && len(args) > 0 {
 		switch t.Pkg + "." + t.Type {
 		case "typing.cast":
