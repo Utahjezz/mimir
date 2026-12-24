@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -67,8 +68,9 @@ func assignParents(symbols []SymbolInfo) []SymbolInfo {
 			stack = stack[:len(stack)-1]
 		}
 
-		// If this symbol is a child type and there is an open container, assign parent.
-		if childTypes[s.Type] && len(stack) > 0 {
+		// If this symbol is a child type and there is an open container, assign
+		// parent, unless the query already captured it (e.g. Go receivers).
+		if s.Parent == "" && childTypes[s.Type] && len(stack) > 0 {
 			symbols[i].Parent = stack[len(stack)-1].name
 		}
 
@@ -127,7 +129,7 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 		}
 
 		var symType SymbolType
-		var name string
+		var name, parent string
 		var node *tree_sitter.Node
 
 		for _, capture := range match.Captures {
@@ -136,6 +138,12 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 			switch captureName {
 			case "name":
 				name = capture.Node.Utf8Text(code)
+			case "receiver":
+				// Reduce a Go receiver type to its name: *T, (*T) and *T[K] are all T.
+				parent = strings.TrimLeft(capture.Node.Utf8Text(code), "(* \t")
+				if end := strings.IndexAny(parent, "[) \t"); end >= 0 {
+					parent = parent[:end]
+				}
 			default:
 				if t, ok := captureToSymbolType[captureName]; ok {
 					symType = t
@@ -170,6 +178,7 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 			Type:        symType,
 			StartLine:   startLine,
 			EndLine:     endLine,
+			Parent:      parent,
 			BodySnippet: bodySnippetFromNode(node, code),
 		})
 	}

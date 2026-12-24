@@ -38,6 +38,11 @@ func runCallers(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: unlimited depth — output may be very large for widely-called symbols")
 	}
 
+	if dot := strings.LastIndexByte(symbol, '.'); dot >= 0 {
+		return fmt.Errorf("callers are matched by name only and cannot be limited to %q: use `mimir callers %s %s`, which includes every symbol with that name",
+			symbol[:dot], root, symbol[dot+1:])
+	}
+
 	db, err := indexer.OpenIndex(root)
 	if err != nil {
 		return fmt.Errorf("cannot open index: %w", err)

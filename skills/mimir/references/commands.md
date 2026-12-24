@@ -235,6 +235,8 @@ List every call site that invokes a symbol. Use `--depth` for recursive tracing.
 mimir callers <root> <symbol> [--depth N] [--no-refresh] [--json]
 ```
 
+Callers are matched by name only, so `Class.method` is rejected: pass the bare method name.
+
 | Flag | Description |
 |------|-------------|
 | `--depth N` | Recursively trace callers N levels deep. `0` = unlimited. Default: 2 |
@@ -257,6 +259,8 @@ Simulate the counterfactual impact of changing a symbol and receive:
 - risk scoring (`risk_score`, `risk_tier`, `confidence`)
 - explainability (`reason_codes`, `evidence`)
 - planning signals (`recommended_strategy`, checks, execution order)
+
+Only callers are followed, since they are what a change to the symbol can break. Callers are matched by name, so traversal stops at names with several definitions (`Run`, `Get`) and a warning says where. When the target itself has such a name, results carry `AMBIGUOUS_SYMBOL_NAME` and a confidence of at most 0.5.
 
 ```bash
 mimir impact simulate <root> --symbol <name> --change <descriptor>

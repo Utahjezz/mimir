@@ -116,6 +116,10 @@ const (
 	// ImpactReasonManualReviewRequired indicates deterministic analysis is
 	// insufficient and manual review is advised.
 	ImpactReasonManualReviewRequired ImpactReasonCode = "MANUAL_REVIEW_REQUIRED"
+
+	// ImpactReasonAmbiguousSymbolName indicates the call site was matched by a
+	// name with several definitions, so it may target another symbol.
+	ImpactReasonAmbiguousSymbolName ImpactReasonCode = "AMBIGUOUS_SYMBOL_NAME"
 )
 
 // ImpactEdgeType identifies what kind of relationship supports one evidence hop.

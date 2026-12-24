@@ -30,7 +30,7 @@ const CallQueries = `
 // Queries contains tree-sitter query patterns for Go symbol extraction.
 // Covers:
 //   - function declarations (func Foo)
-//   - method declarations (func (r *T) Foo)
+//   - method declarations (func (r *T) Foo), with T as the parent
 //   - struct type declarations (type Foo struct)
 //   - interface type declarations (type Foo interface)
 //   - other type declarations / named types (type Foo Bar)
@@ -42,6 +42,9 @@ const Queries = `
   name: (identifier) @name) @function
 
 (method_declaration
+  receiver: (parameter_list
+    (parameter_declaration
+      type: (_) @receiver))
   name: (field_identifier) @name) @method
 
 (type_spec
