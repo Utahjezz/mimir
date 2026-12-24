@@ -4,7 +4,7 @@ package indexer
 // in the index (no matching entry in the refs table as a callee).
 //
 // A "dead" symbol is a function or method that exists in the symbols table but
-// has zero rows in refs where callee_name = symbol.name.
+// no reference can refer to (see Resolver).
 //
 // Caveats:
 //   - Exported symbols (capitalised first letter, or any name in non-Go languages)
@@ -90,12 +90,15 @@ func FindDeadSymbols(db *sql.DB, q DeadCodeQuery) ([]DeadSymbol, error) {
 	where := "WHERE " + strings.Join(conditions, " AND ")
 
 	query := fmt.Sprintf(`
-		SELECT s.name, s.type, s.file_path, s.start_line
+		SELECT s.name, s.type, s.file_path, s.start_line, s.parent
 		FROM symbols s
-		LEFT JOIN refs r ON r.callee_name = s.name
 		%s
-		  AND r.id IS NULL
 		ORDER BY s.file_path, s.start_line`, where)
+
+	used, err := usedDefinitions(db)
+	if err != nil {
+		return nil, fmt.Errorf("FindDeadSymbols: %w", err)
+	}
 
 	rows, err := db.Query(query, args...)
 	if err != nil {
@@ -106,8 +109,12 @@ func FindDeadSymbols(db *sql.DB, q DeadCodeQuery) ([]DeadSymbol, error) {
 	var results []DeadSymbol
 	for rows.Next() {
 		var d DeadSymbol
-		if err := rows.Scan(&d.Name, &d.Type, &d.FilePath, &d.Line); err != nil {
+		var parent string
+		if err := rows.Scan(&d.Name, &d.Type, &d.FilePath, &d.Line, &parent); err != nil {
 			return nil, fmt.Errorf("FindDeadSymbols scan: %w", err)
+		}
+		if used[symbolID{d.FilePath, parent, d.Name}] {
+			continue
 		}
 		if q.UnexportedOnly && !isUnexported(d.Name, d.FilePath) {
 			continue
@@ -119,6 +126,54 @@ func FindDeadSymbols(db *sql.DB, q DeadCodeQuery) ([]DeadSymbol, error) {
 	}
 
 	return results, nil
+}
+
+// usedDefinitions returns every definition that some reference can refer to.
+func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
+	r, err := NewResolver(db)
+	if err != nil {
+		return nil, err
+	}
+	// Load all definitions at once instead of one query per name.
+	all, err := searchSymbolsSQL(db, SearchQuery{})
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range all {
+		r.defs[d.Name] = append(r.defs[d.Name], d)
+	}
+
+	rows, err := db.Query(`SELECT DISTINCT callee_name, target_pkg, target_type FROM refs`)
+	if err != nil {
+		return nil, fmt.Errorf("usedDefinitions query: %w", err)
+	}
+	defer rows.Close()
+
+	used := make(map[symbolID]bool)
+	for rows.Next() {
+		var ref RefRow
+		if err := rows.Scan(&ref.CalleeName, &ref.Target.Pkg, &ref.Target.Type); err != nil {
+			return nil, fmt.Errorf("usedDefinitions scan: %w", err)
+		}
+		if _, defined := r.defs[ref.CalleeName]; !defined {
+			continue
+		}
+		// Only Go references have a target; one without can be in any language.
+		callers := []string{"x.go"}
+		if ref.Target == (CallTarget{}) {
+			callers = append(callers, "x")
+		}
+		for _, ref.CallerFile = range callers {
+			defs, _, err := r.Candidates(ref)
+			if err != nil {
+				return nil, err
+			}
+			for _, d := range defs {
+				used[d.id()] = true
+			}
+		}
+	}
+	return used, rows.Err()
 }
 
 // CountDeadCandidates returns the total number of symbols that would be

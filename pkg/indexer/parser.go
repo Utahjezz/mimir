@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
-	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -139,11 +138,7 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 			case "name":
 				name = capture.Node.Utf8Text(code)
 			case "receiver":
-				// Reduce a Go receiver type to its name: *T, (*T) and *T[K] are all T.
-				parent = strings.TrimLeft(capture.Node.Utf8Text(code), "(* \t")
-				if end := strings.IndexAny(parent, "[) \t"); end >= 0 {
-					parent = parent[:end]
-				}
+				parent = goTypeName(capture.Node.Utf8Text(code))
 			default:
 				if t, ok := captureToSymbolType[captureName]; ok {
 					symType = t
@@ -208,19 +203,46 @@ func ExtractCalls(lang string, code []byte) ([]CallSite, error) {
 	tree := parser.Parse(code, nil)
 	defer tree.Close()
 
-	calls, err := runCallQuery(def.compiledCallQuery, tree, code)
+	sites, err := runCallQuery(def.compiledCallQuery, tree, code)
 	if err != nil {
 		return nil, fmt.Errorf("ExtractCalls runCallQuery: %w", err)
 	}
 
+	var locals map[binding]string
 	if def.compiledRefQuery != nil {
-		refs, err := runRefQuery(def.compiledRefQuery, tree, code)
+		var refs []rawSite
+		refs, locals, err = runRefQuery(def.compiledRefQuery, tree, code)
 		if err != nil {
 			return nil, fmt.Errorf("ExtractCalls runRefQuery: %w", err)
 		}
-		calls = append(calls, refs...)
+		sites = append(sites, refs...)
 	}
 
+	var scope goScope
+	if lang == "go" {
+		imports, err := runImportQuery(importLangMap[lang].compiledImportQuery, tree, code)
+		if err != nil {
+			return nil, fmt.Errorf("ExtractCalls runImportQuery: %w", err)
+		}
+		scope = newGoScope(imports, locals)
+	}
+
+	calls := make([]CallSite, 0, len(sites))
+	for _, site := range sites {
+		if lang == "go" {
+			site.Target = scope.target(site)
+		}
+		if site.capture == "field_value" {
+			// x.f used as a value. Unless x is a package, f is usually a field.
+			if site.Target.Pkg == "" {
+				continue
+			}
+			if site.Target.Type != "" {
+				site.Target.Type = maybeField + site.Target.Type
+			}
+		}
+		calls = append(calls, site.CallSite)
+	}
 	return calls, nil
 }
 
@@ -338,18 +360,20 @@ func runImportQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byt
 // capture name as function calls. To avoid recording native HTML tags (div,
 // span, input, …) as refs, any callee whose parent node is a JSX element and
 // whose name starts with a lowercase letter is silently skipped.
-func runCallQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) ([]CallSite, error) {
+func runCallQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) ([]rawSite, error) {
 	cursor := tree_sitter.NewQueryCursor()
 	defer cursor.Close()
 
 	matches := cursor.Matches(query, tree.RootNode(), code)
+	declEnds := topLevelEnds(tree)
 
-	var calls []CallSite
+	var calls []rawSite
 	for {
 		match := matches.Next()
 		if match == nil {
 			break
 		}
+		operand := matchOperand(query, match, code)
 		for _, capture := range match.Captures {
 			if query.CaptureNames()[capture.Index] == "callee" {
 				name := capture.Node.Utf8Text(code)
@@ -359,14 +383,41 @@ func runCallQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte)
 					!isUserDefinedComponent(name) {
 					continue
 				}
-				calls = append(calls, CallSite{
-					CalleeName: name,
-					Line:       int(capture.Node.StartPosition().Row) + 1,
+				decl, _ := slices.BinarySearch(declEnds, capture.Node.EndByte())
+				calls = append(calls, rawSite{
+					CallSite: CallSite{CalleeName: name, Line: int(capture.Node.StartPosition().Row) + 1},
+					decl:     decl,
+					operand:  operand,
 				})
 			}
 		}
 	}
 	return calls, nil
+}
+
+// topLevelEnds returns the end offsets of the top-level declarations, in
+// ascending order, so that a binary search finds the one enclosing a node.
+func topLevelEnds(tree *tree_sitter.Tree) []uint {
+	root := tree.RootNode()
+	var ends []uint
+	for i := uint(0); i < root.ChildCount(); i++ {
+		ends = append(ends, root.Child(i).EndByte())
+	}
+	return ends
+}
+
+// matchOperand returns the text of the @operand capture (x in x.f) if it is a
+// plain name, unknownType for any other expression, and "" without a capture.
+func matchOperand(query *tree_sitter.Query, match *tree_sitter.QueryMatch, code []byte) string {
+	for _, capture := range match.Captures {
+		if query.CaptureNames()[capture.Index] == "operand" {
+			if kind := capture.Node.Kind(); kind == "identifier" || kind == "package_identifier" {
+				return capture.Node.Utf8Text(code)
+			}
+			return unknownType
+		}
+	}
+	return ""
 }
 
 // runRefQuery executes a pre-compiled reference query and returns a CallSite
@@ -378,61 +429,80 @@ func runCallQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte)
 //   - @ref: always recorded
 //   - @value: recorded unless the same top-level declaration binds a @local
 //     with that name, i.e. it is a variable rather than a function
-//   - @method_value: recorded only if the file declares an @own_method with
-//     that name; otherwise it is most likely a field access
+//   - @method_value: returned as "field_value" unless the file declares an
+//     @own_method with that name, as it is then most likely a field access
+//   - @type: the declared type of the @local in the same match, if any
+//
+// It also returns the local names with their declared types ("" if unknown or
+// if the declaration binds the name to several types).
 //
 // The query is shared across goroutines; each call uses its own cursor.
-func runRefQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) ([]CallSite, error) {
+func runRefQuery(query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) ([]rawSite, map[binding]string, error) {
 	cursor := tree_sitter.NewQueryCursor()
 	defer cursor.Close()
 
-	root := tree.RootNode()
-	var declEnds []uint // end offsets of the top-level declarations, ascending
-	for i := uint(0); i < root.ChildCount(); i++ {
-		declEnds = append(declEnds, root.Child(i).EndByte())
+	declEnds := topLevelEnds(tree)
+	type local struct {
+		binding
+		typ string
 	}
-
-	type binding struct {
-		decl int
-		name string
-	}
-	type candidate struct {
-		site    CallSite
-		capture string
-		decl    int
-	}
-	locals := make(map[binding]bool)
+	localAt := make(map[uint]local) // by offset: a typed match completes an untyped one
 	ownMethods := make(map[string]bool)
-	var candidates []candidate
+	var candidates []rawSite
 
-	matches := cursor.Matches(query, root, code)
+	matches := cursor.Matches(query, tree.RootNode(), code)
 	for {
 		match := matches.Next()
 		if match == nil {
 			break
 		}
+		typ := ""
+		for _, capture := range match.Captures {
+			if query.CaptureNames()[capture.Index] == "type" {
+				typ = goTypeName(capture.Node.Utf8Text(code))
+			}
+		}
+		operand := matchOperand(query, match, code)
 		for _, capture := range match.Captures {
 			name := capture.Node.Utf8Text(code)
 			decl, _ := slices.BinarySearch(declEnds, capture.Node.EndByte())
 			switch kind := query.CaptureNames()[capture.Index]; kind {
 			case "local":
-				locals[binding{decl, name}] = true
+				if at := capture.Node.StartByte(); localAt[at].typ == "" {
+					localAt[at] = local{binding{decl, name}, typ}
+				}
 			case "own_method":
 				ownMethods[name] = true
 			case "ref", "value", "method_value":
-				site := CallSite{CalleeName: name, Line: int(capture.Node.StartPosition().Row) + 1}
-				candidates = append(candidates, candidate{site, kind, decl})
+				candidates = append(candidates, rawSite{
+					CallSite: CallSite{CalleeName: name, Line: int(capture.Node.StartPosition().Row) + 1},
+					capture:  kind,
+					decl:     decl,
+					operand:  operand,
+				})
 			}
 		}
 	}
 
-	var refs []CallSite
-	for _, c := range candidates {
-		if c.capture == "value" && locals[binding{c.decl, c.site.CalleeName}] ||
-			c.capture == "method_value" && !ownMethods[c.site.CalleeName] {
-			continue
+	locals := make(map[binding]string)
+	for _, l := range localAt {
+		if typ, seen := locals[l.binding]; seen && typ != l.typ {
+			l.typ = ""
 		}
-		refs = append(refs, c.site)
+		locals[l.binding] = l.typ
 	}
-	return refs, nil
+
+	var refs []rawSite
+	for _, c := range candidates {
+		if c.capture == "value" {
+			if _, isLocal := locals[binding{c.decl, c.CalleeName}]; isLocal {
+				continue
+			}
+		}
+		if c.capture == "method_value" && !ownMethods[c.CalleeName] {
+			c.capture = "field_value" // unless x is a package, see ExtractCalls
+		}
+		refs = append(refs, c)
+	}
+	return refs, locals, nil
 }

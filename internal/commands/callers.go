@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Utahjezz/mimir/pkg/indexer"
@@ -13,6 +14,7 @@ var (
 	callersJSON      bool
 	callersDepth     int
 	callersNoRefresh bool
+	callersAll       bool
 )
 
 var callersCmd = &cobra.Command{
@@ -20,6 +22,12 @@ var callersCmd = &cobra.Command{
 	Short: "Show all call sites that invoke a symbol",
 	Long: `Query the index for <root> and list every recorded call site that invokes
 <symbol>. Results include the caller file, enclosing function, and line number.
+
+<symbol> can be qualified, as in Type.Method. Go calls are resolved through
+imports, receivers and declared types; calls that cannot be resolved are matched
+by name and marked [name-only], as they may refer to another definition. When
+<symbol> is one of several with that name, name-only matches in files that do not
+import its package are only counted; --all lists them.
 
 Use --depth N to recursively trace callers-of-callers up to N levels deep.
 Default is --depth 2, which adds one level of context over the flat list.
@@ -38,11 +46,6 @@ func runCallers(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: unlimited depth — output may be very large for widely-called symbols")
 	}
 
-	if dot := strings.LastIndexByte(symbol, '.'); dot >= 0 {
-		return fmt.Errorf("callers are matched by name only and cannot be limited to %q: use `mimir callers %s %s`, which includes every symbol with that name",
-			symbol[:dot], root, symbol[dot+1:])
-	}
-
 	db, err := indexer.OpenIndex(root)
 	if err != nil {
 		return fmt.Errorf("cannot open index: %w", err)
@@ -55,11 +58,26 @@ func runCallers(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if strings.Contains(symbol, ".") {
+		defs, err := indexer.SearchSymbols(db, indexer.SearchQuery{Name: symbol, Limit: 1})
+		if err != nil {
+			return fmt.Errorf("callers query failed: %w", err)
+		}
+		if len(defs) == 0 {
+			return fmt.Errorf("symbol %q not found in the index", symbol)
+		}
+	}
+
 	if callersDepth == 1 {
 		// Fast path: single level, preserve original behaviour.
 		rows, err := indexer.FindCallers(db, symbol)
 		if err != nil {
 			return fmt.Errorf("callers query failed: %w", err)
+		}
+		if !callersAll {
+			total := len(rows)
+			rows = slices.DeleteFunc(rows, func(r indexer.CallerRow) bool { return r.Unlikely })
+			reportUnlikelyCallers(cmd, symbol, total-len(rows))
 		}
 
 		if callersJSON {
@@ -71,13 +89,18 @@ func runCallers(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 
+		exact := slices.ContainsFunc(rows, func(r indexer.CallerRow) bool { return !r.NameOnly })
 		for _, r := range rows {
 			caller := r.CallerName
 			if caller == "" {
 				caller = "<file scope>"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%-40s %-20s line %d\n",
-				r.CallerFile, caller, r.Line)
+			suffix := ""
+			if exact && r.NameOnly {
+				suffix = " [name-only]"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%-40s %-20s line %d%s\n",
+				r.CallerFile, caller, r.Line, suffix)
 		}
 		return nil
 	}
@@ -86,6 +109,11 @@ func runCallers(cmd *cobra.Command, args []string) error {
 	nodes, err := indexer.FindCallersRecursive(db, symbol, callersDepth)
 	if err != nil {
 		return fmt.Errorf("callers query failed: %w", err)
+	}
+	if !callersAll {
+		total := len(nodes)
+		nodes = dropUnlikelyCallers(nodes)
+		reportUnlikelyCallers(cmd, symbol, total-len(nodes))
 	}
 
 	if callersJSON {
@@ -97,12 +125,32 @@ func runCallers(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	printCallerTree(cmd, nodes, 0)
+	printCallerTree(cmd, nodes, 0, hasExactCaller(nodes))
 	return nil
 }
 
+func dropUnlikelyCallers(nodes []indexer.CallerNode) []indexer.CallerNode {
+	nodes = slices.DeleteFunc(nodes, func(n indexer.CallerNode) bool { return n.Unlikely })
+	for i := range nodes {
+		nodes[i].Callers = dropUnlikelyCallers(nodes[i].Callers)
+	}
+	return nodes
+}
+
+func reportUnlikelyCallers(cmd *cobra.Command, symbol string, n int) {
+	if n > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %d more call sites match only by name, in files that do not import the package of %q; use --all to list them\n", n, symbol)
+	}
+}
+
+func hasExactCaller(nodes []indexer.CallerNode) bool {
+	return slices.ContainsFunc(nodes, func(n indexer.CallerNode) bool { return !n.NameOnly || hasExactCaller(n.Callers) })
+}
+
 // printCallerTree renders the recursive caller tree as an indented text tree.
-func printCallerTree(cmd *cobra.Command, nodes []indexer.CallerNode, indent int) {
+// markNameOnly labels name-only matches; it is off when nothing was resolved,
+// as in languages without resolution, where the label would be on every line.
+func printCallerTree(cmd *cobra.Command, nodes []indexer.CallerNode, indent int, markNameOnly bool) {
 	prefix := strings.Repeat("  ", indent)
 	for _, n := range nodes {
 		caller := n.CallerName
@@ -110,13 +158,16 @@ func printCallerTree(cmd *cobra.Command, nodes []indexer.CallerNode, indent int)
 			caller = "<file scope>"
 		}
 		suffix := ""
+		if markNameOnly && n.NameOnly {
+			suffix = " [name-only]"
+		}
 		if n.Cycle {
-			suffix = " [cycle]"
+			suffix += " [cycle]"
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s%-40s %-20s line %d%s\n",
 			prefix, n.CallerFile, caller, n.Line, suffix)
 		if len(n.Callers) > 0 {
-			printCallerTree(cmd, n.Callers, indent+1)
+			printCallerTree(cmd, n.Callers, indent+1, markNameOnly)
 		}
 	}
 }

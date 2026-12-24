@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -95,12 +96,20 @@ CREATE TABLE IF NOT EXISTS refs (
     caller_file TEXT    NOT NULL REFERENCES files(path) ON DELETE CASCADE,
     caller_name TEXT    NOT NULL DEFAULT '',
     callee_name TEXT    NOT NULL,
-    line        INTEGER NOT NULL
+    line        INTEGER NOT NULL,
+    caller_parent TEXT  NOT NULL DEFAULT '',
+    target_pkg  TEXT    NOT NULL DEFAULT '',
+    target_type TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_refs_caller_file ON refs(caller_file);
 CREATE INDEX IF NOT EXISTS idx_refs_caller_name ON refs(caller_name);
-CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name);
+CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name, target_pkg, target_type);
+
+CREATE TABLE IF NOT EXISTS go_modules (
+    dir  TEXT PRIMARY KEY,
+    path TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS imports (
     id          INTEGER PRIMARY KEY,
@@ -247,6 +256,7 @@ func upgradeIndex(db *sql.DB, absRoot string) error {
 		DROP TABLE IF EXISTS symbols;
 		DROP TABLE IF EXISTS refs;
 		DROP TABLE IF EXISTS imports;
+		DROP TABLE IF EXISTS go_modules;
 		DROP TABLE IF EXISTS files;
 		DELETE FROM meta WHERE key = 'last_indexed_at';` + schema); err != nil {
 		return fmt.Errorf("cannot upgrade index: %w", err)
@@ -348,8 +358,8 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 	// Batch-insert call-site refs (if any).
 	if len(entry.Calls) > 0 {
 		refStmt, err := tx.Prepare(
-			`INSERT INTO refs (caller_file, caller_name, callee_name, line)
-			 VALUES (?, ?, ?, ?)`,
+			`INSERT INTO refs (caller_file, caller_name, caller_parent, callee_name, line, target_pkg, target_type)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		)
 		if err != nil {
 			return fmt.Errorf("WriteFile prepare refs: %w", err)
@@ -357,8 +367,11 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 		defer refStmt.Close()
 
 		for _, c := range entry.Calls {
-			callerName := resolveCallerName(entry.Symbols, c.Line)
-			if _, err := refStmt.Exec(rel, callerName, c.CalleeName, c.Line); err != nil {
+			caller := enclosingSymbol(entry.Symbols, c.Line)
+			if c.Target.Pkg == "." {
+				c.Target.Pkg = "./" + path.Dir(filepath.ToSlash(rel))
+			}
+			if _, err := refStmt.Exec(rel, caller.Name, caller.Parent, c.CalleeName, c.Line, c.Target.Pkg, c.Target.Type); err != nil {
 				return fmt.Errorf("WriteFile insert ref callee=%q line=%d: %w", c.CalleeName, c.Line, err)
 			}
 		}
@@ -441,11 +454,11 @@ func DropIndex(root string) error {
 	if err != nil {
 		return fmt.Errorf("cannot resolve root path: %w", err)
 	}
-	path, err := dbPath(absRoot)
+	file, err := dbPath(absRoot)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("cannot remove index: %w", err)
 	}
 	return nil
@@ -517,17 +530,17 @@ func setMeta(db *sql.DB, absRoot string) error {
 	return tx.Commit()
 }
 
-// resolveCallerName returns the name of the innermost symbol in syms whose
+// enclosingSymbol returns the innermost symbol in syms whose
 // [StartLine, EndLine] range contains line. If no symbol contains the line,
-// an empty string is returned (the call is at package/file scope).
-func resolveCallerName(syms []SymbolInfo, line int) string {
-	best := ""
+// the zero value is returned (the call is at package/file scope).
+func enclosingSymbol(syms []SymbolInfo, line int) SymbolInfo {
+	var best SymbolInfo
 	bestSpan := -1
 	for _, s := range syms {
 		if line >= s.StartLine && line <= s.EndLine {
 			span := s.EndLine - s.StartLine
 			if bestSpan < 0 || span < bestSpan {
-				best = s.Name
+				best = s
 				bestSpan = span
 			}
 		}

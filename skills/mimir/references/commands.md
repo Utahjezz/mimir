@@ -235,7 +235,9 @@ List every call site that invokes a symbol. Use `--depth` for recursive tracing.
 mimir callers <root> <symbol> [--depth N] [--no-refresh] [--json]
 ```
 
-Callers are matched by name only, so `Class.method` is rejected: pass the bare method name.
+`<symbol>` can be qualified: `Type.Method`. Go calls are resolved through imports, receivers and declared types. Calls that cannot be resolved (interfaces, struct fields, function results) are matched by name and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
+
+For a qualified symbol, name-only matches in files that do not import its package are counted on stderr but not listed. Add `--all` to list them. Other languages are matched by name only.
 
 | Flag | Description |
 |------|-------------|
@@ -260,7 +262,7 @@ Simulate the counterfactual impact of changing a symbol and receive:
 - explainability (`reason_codes`, `evidence`)
 - planning signals (`recommended_strategy`, checks, execution order)
 
-Only callers are followed, since they are what a change to the symbol can break. Callers are matched by name, so traversal stops at names with several definitions (`Run`, `Get`) and a warning says where. When the target itself has such a name, results carry `AMBIGUOUS_SYMBOL_NAME` and a confidence of at most 0.5.
+Only callers are followed, since they are what a change to the symbol can break. Workspace links are followed from destination to source, so repositories that use the symbol are included. Go calls are resolved; a call that can only be matched by name, when the name has several definitions (`Run`, `Get`), is not followed, and a warning says where. Such direct callers are listed with `AMBIGUOUS_SYMBOL_NAME` and a confidence of at most 0.5. Use `--symbol Type.Method` to pick one method.
 
 ```bash
 mimir impact simulate <root> --symbol <name> --change <descriptor>
@@ -317,7 +319,7 @@ mimir dead <root> [--type <type>] [--file <path>] [--unexported] [--no-refresh] 
 | `--file <str>` | Filter by file path substring |
 | `--unexported` | Only unexported symbols (reduces false positives from public APIs) |
 
-**Warning:** Uses name-only JOIN matching. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
+**Warning:** Go calls are resolved, but calls through interfaces, struct fields or function results, and all calls in other languages, match by name only. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
 
 ## Symbol Types
 

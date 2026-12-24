@@ -290,6 +290,7 @@ type ImpactItem struct {
 // ImpactSymbolRef identifies a symbol with repository/file context.
 type ImpactSymbolRef struct {
 	Symbol string `json:"symbol"`
+	Parent string `json:"parent,omitempty"`
 	File   string `json:"file"`
 	Repo   string `json:"repo"`
 	Line   int    `json:"line,omitempty"`
