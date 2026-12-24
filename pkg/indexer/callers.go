@@ -90,7 +90,7 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(targets, func(t SymbolRow) bool { return isJSFile(t.FilePath) }) {
+	if slices.ContainsFunc(targets, func(t SymbolRow) bool { return usesModules(t.FilePath) }) {
 		renamed, err := r.renamedRefs(name)
 		if err != nil {
 			return nil, err
@@ -101,11 +101,11 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 		})
 	}
 	wanted := make(map[symbolID]bool, len(targets))
-	allGo, allJS := len(targets) > 0, len(targets) > 0
+	allGo, allModules := len(targets) > 0, len(targets) > 0
 	for _, t := range targets {
 		wanted[t.id()] = true
 		allGo = allGo && isGoFile(t.FilePath)
-		allJS = allJS && isJSFile(t.FilePath)
+		allModules = allModules && usesModules(t.FilePath)
 	}
 	narrowed := len(targets) < len(all)
 
@@ -127,7 +127,7 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 			switch {
 			case allGo:
 				likely, err = r.inPackageOf(ref.CallerFile, targets)
-			case allJS:
+			case allModules:
 				likely, err = r.importsAnyOf(ref.CallerFile, targets)
 			}
 			if err != nil {
@@ -152,7 +152,7 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 	return results, nil
 }
 
-// renamedRefs returns the JavaScript and TypeScript references that may reach a
+// renamedRefs returns the JavaScript, TypeScript and Python references that may reach a
 // symbol called name under another one, such as that of a default import.
 func (r *Resolver) renamedRefs(name string) ([]RefRow, error) {
 	args := []any{name}
@@ -186,7 +186,7 @@ func (r *Resolver) renamedRefs(name string) ([]RefRow, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(refs, func(ref RefRow) bool {
-		return ref.CalleeName == name || ref.Target.Pkg == "" || ref.Target.Path != "" || !isJSFile(ref.CallerFile)
+		return ref.CalleeName == name || ref.Target.Pkg == "" || ref.Target.Path != "" || !usesModules(ref.CallerFile)
 	}), nil
 }
 

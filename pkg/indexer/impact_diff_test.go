@@ -233,18 +233,19 @@ func TestAnalyzeDiff_TypeScriptOverrides(t *testing.T) {
 }
 
 func TestAnalyzeDiff_LanguageWithoutResolution(t *testing.T) {
+	const use = "fn checks() {\n    gone();\n    kept();\n}\n"
 	got := diffImpact(t,
 		map[string]string{
-			"a.py":      "def gone():\n    pass\n\ndef kept():\n    return 1\n",
-			"test_a.py": "def test_kept():\n    gone()\n    kept()\n",
+			"a.rs":       "fn gone() {\n}\n\nfn kept() -> i32 {\n    1\n}\n",
+			"tests/t.rs": use,
 		},
 		map[string]string{
-			"a.py":      "def kept():\n    return 2\n",
-			"test_a.py": "def test_kept():\n    gone()\n    kept()\n",
+			"a.rs":       "fn kept() -> i32 {\n    2\n}\n",
+			"tests/t.rs": use,
 		}, false)
 	expectList(t, "changed", changedNames(got), "deleted gone", "modified kept")
-	expectList(t, "broken", brokenCalls(got), "test_a.py:2 gone [name-only]")
-	expectList(t, "affected", affectedNames(got), "1 test_kept via kept [name-only]")
+	expectList(t, "broken", brokenCalls(got), "tests/t.rs:2 gone [name-only]")
+	expectList(t, "affected", affectedNames(got), "1 checks via kept [name-only]")
 }
 
 func TestAnalyzeDiff_InvalidBase(t *testing.T) {

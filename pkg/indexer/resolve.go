@@ -2,8 +2,8 @@ package indexer
 
 // resolve.go — decides which definitions a call site can refer to.
 //
-// Go, JavaScript and TypeScript call sites carry a target derived from syntax
-// alone when the file is indexed (see goScope and jsScope). Matching targets to
+// Go, JavaScript, TypeScript and Python call sites carry a target derived from syntax
+// alone when the file is indexed (see goScope, jsScope and pyFile). Matching targets to
 // definitions happens at query time, so re-indexing one file never invalidates
 // another file's references.
 // Other languages have no targets: their references match by name.
@@ -35,11 +35,12 @@ import (
 // ".New().client" or ".items[]"; "()1" is the second result of a call. TypeFacts
 // say which types that goes through.
 //
-// In JavaScript and TypeScript, Pkg is a module, as in jsStoredModule, and Type
+// In JavaScript, TypeScript and Python, Pkg is a module, as in jsStoredModule, and Type
 // the name it exports the callee as, if different from the callee's own. A
 // module "<global>" means the callee is not declared in the repository. For a
 // member of a value, Path leads from that export to the value, as described in
-// js_types.go, and ends with a dot.
+// js_types.go and py_types.go, and ends with a dot. In Python, it ends with "="
+// if the member is not called, and Type is "?" if the value is unknown.
 //
 // ExtractCalls does not know the file's path, so it reports the file's own
 // package as "."; WriteFile expands it to "./dir".
@@ -68,7 +69,9 @@ type Resolver struct {
 	members   map[factKey][]goType
 	js        *jsModules              // loaded when first needed
 	jsSubs    map[jsSymbol][]jsSymbol // class → classes extending it, likewise
-	renamed   map[string][]string     // names that JavaScript modules exported a symbol as, see restore
+	renamed   map[string][]string     // names that modules exported a symbol as, see restore
+	pyBases   map[string]bool         // what Python classes extend, as in type_facts
+	pyLines   map[jsSymbol][]jsSymbol // Python class → see pyLineage
 	err       error                   // first failure to read facts
 }
 
@@ -163,10 +166,15 @@ func (r *Resolver) restore(gone map[int]SymbolRow, exports map[string][]JSExport
 	for file, old := range exports {
 		if !r.js.files[file] {
 			module := strings.TrimSuffix(strings.TrimSuffix(file, path.Ext(file)), ".d")
-			if r.js.file(module) != "" || path.Base(module) == "index" && r.js.file(path.Dir(module)) != "" {
+			if isPythonFile(file) {
+				if f := r.js.pyFile(strings.TrimSuffix(module, "/__init__")); f != "" && !strings.HasSuffix(f, "/") {
+					continue // a module that became a package, or the reverse
+				}
+			} else if r.js.file(module) != "" || path.Base(module) == "index" && r.js.file(path.Dir(module)) != "" {
 				continue // imports lead to the file that replaced it
 			}
 			r.js.files[file] = true
+			r.js.loadPython()
 		}
 		now := r.js.exports[file]
 		for _, e := range old {
@@ -217,7 +225,7 @@ func (r *Resolver) Candidates(ref RefRow) (defs []SymbolRow, exact bool, err err
 	if err != nil {
 		return nil, false, err
 	}
-	if isJSFile(ref.CallerFile) && ref.Target != (CallTarget{}) {
+	if usesModules(ref.CallerFile) && ref.Target != (CallTarget{}) {
 		defs, exact = r.resolveJS(key, all)
 	} else {
 		defs, exact = r.resolve(key, all)
@@ -236,7 +244,7 @@ func (r *Resolver) loadJS() (err error) {
 	return err
 }
 
-// importsAnyOf reports whether file, in JavaScript or TypeScript, contains one
+// importsAnyOf reports whether file, in JavaScript, TypeScript or Python, contains one
 // of defs or imports a module that exports it.
 func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 	if err := r.loadJS(); err != nil {
@@ -250,7 +258,14 @@ func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 			return false, err
 		}
 		for _, row := range rows {
-			imports = append(imports, jsStoredModule(file, row.ImportPath))
+			imports = append(imports, row.ImportPath)
+		}
+		if isPythonFile(file) {
+			imports = r.js.pyImports(file, imports)
+		} else {
+			for i, module := range imports {
+				imports[i] = jsStoredModule(file, module)
+			}
 		}
 		r.imports[file] = imports
 	}
@@ -260,7 +275,7 @@ func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 		}
 		for _, module := range imports {
 			name := cmp.Or(d.Parent, d.Name)
-			symbols, known := r.js.find(module, name, path.Dir(file))
+			symbols, known := r.js.find(module, name, file)
 			if !known || slices.Contains(symbols, jsSymbol{filepath.ToSlash(d.FilePath), name}) {
 				return true, nil
 			}
@@ -273,7 +288,7 @@ func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 // extension, preceded by the directory if that decides where an import leads.
 func CallOrigin(ref RefRow) string {
 	file := filepath.ToSlash(ref.CallerFile)
-	if isJSFile(file) && ref.Target.Pkg != "" && ref.Target.Pkg != jsGlobal && !strings.HasPrefix(ref.Target.Pkg, "./") {
+	if usesModules(file) && ref.Target.Pkg != "" && ref.Target.Pkg != jsGlobal && !strings.HasPrefix(ref.Target.Pkg, "./") {
 		return path.Dir(file) + "/x" + path.Ext(file)
 	}
 	return "x" + path.Ext(file)
@@ -282,12 +297,12 @@ func CallOrigin(ref RefRow) string {
 // canCall reports whether code in one file can refer to code in the other by
 // name, given their languages.
 func canCall(from, to string) bool {
-	return isGoFile(from) == isGoFile(to) && isJSFile(from) == isJSFile(to)
+	return isGoFile(from) == isGoFile(to) && isJSFile(from) == isJSFile(to) && isPythonFile(from) == isPythonFile(to)
 }
 
 func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, bool) {
 	if key.target.Pkg == jsGlobal {
-		if key.target.Type != "" { // .d.ts files can declare global types
+		if key.target.Type != "" && isJSFile(key.from) { // .d.ts files can declare global types
 			types, err := r.Definitions(key.target.Type)
 			if err != nil {
 				r.err = err
@@ -301,6 +316,9 @@ func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, boo
 	if r.err = r.loadJS(); r.err != nil {
 		return nil, false
 	}
+	if isPythonFile(key.from) && (key.target.Path != "" || key.target.Type == unknownType) {
+		return r.resolvePyMember(key, all)
+	}
 	if key.target.Path != "" {
 		if matches, exact := r.resolveJSMember(key, all); exact {
 			return matches, true
@@ -311,7 +329,7 @@ func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, boo
 	if name == "" {
 		name = key.name
 	}
-	symbols, known := r.js.find(key.target.Pkg, name, path.Dir(key.from))
+	symbols, known := r.js.find(key.target.Pkg, name, key.from)
 	if !known {
 		return r.resolve(resolverKey{name: key.name, from: key.from}, all)
 	}

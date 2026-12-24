@@ -119,7 +119,7 @@ func AnalyzeDiff(root, base string, maxDepth int) (DiffImpact, error) {
 			if before, err = ownCode(muncher, f.before, code); err != nil {
 				return result, fmt.Errorf("AnalyzeDiff parse old %s: %w", f.before, err)
 			}
-			if isJSFile(f.before) {
+			if usesModules(f.before) {
 				refs, err := extractRefs(extensionLanguage(path.Ext(f.before)), code)
 				if err != nil {
 					return result, fmt.Errorf("AnalyzeDiff parse old %s: %w", f.before, err)

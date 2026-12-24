@@ -5,7 +5,6 @@ package indexer
 
 import (
 	"fmt"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,6 +17,10 @@ type jsValue struct {
 	instance bool
 	exact    bool // not an instance of a subclass
 	elems    int
+
+	// Python only
+	super    bool // only what the class inherits
+	external bool // not a value after all, but something from a dependency
 }
 
 // resolveJSMember returns the methods called key.name of the value that
@@ -27,13 +30,16 @@ func (r *Resolver) resolveJSMember(key resolverKey, all []SymbolRow) (matches []
 	target.Path = strings.TrimSuffix(target.Path, ".")
 	if (target.Path == "" || target.Path == "!") && !strings.HasPrefix(target.Pkg, "./") {
 		// Something from a dependency only has the methods of the dependency.
-		if file, known := r.js.resolve(target.Pkg, path.Dir(key.from)); file == "" && known {
+		if file, known := r.js.resolve(target.Pkg, key.from); file == "" && known {
 			return nil, true
 		}
 	}
-	value, ok := r.jsEval(goType{CallTarget: target}, path.Dir(key.from), 0)
+	value, ok := r.jsEval(goType{CallTarget: target}, key.from, 0)
 	if !ok {
-		return nil, false
+		return nil, value.external
+	}
+	if value.name == "*" {
+		return r.pyExported(value.file, key.name)
 	}
 	if value.elems > 0 {
 		return nil, true // a method of arrays
@@ -46,7 +52,8 @@ func (r *Resolver) resolveJSMember(key resolverKey, all []SymbolRow) (matches []
 		}
 		return methods
 	}
-	for _, owner := range r.jsLineage(value.jsSymbol) {
+	line := r.lineageOf(value)
+	for _, owner := range line {
 		if matches = methodsOf(owner); len(matches) == 0 {
 			if r.jsHas(owner, key.name) {
 				// A property of a class holds some function. What an interface
@@ -55,30 +62,69 @@ func (r *Resolver) resolveJSMember(key resolverKey, all []SymbolRow) (matches []
 			}
 			continue
 		}
-		if value.instance && !value.exact {
-			subs := []jsSymbol{value.jsSymbol}
-			for i := 0; i < len(subs); i++ {
-				for _, sub := range r.subclasses(subs[i]) {
-					if !slices.Contains(subs, sub) {
-						subs = append(subs, sub)
-						matches = append(matches, methodsOf(sub)...)
+		if value.instance && !value.exact && !value.super {
+			for _, sub := range r.descendants(value.jsSymbol) {
+				matches = append(matches, methodsOf(sub)...)
+			}
+		}
+		return matches, !r.isProtocol(owner)
+	}
+	if !isPythonFile(value.file) {
+		return nil, false
+	}
+
+	// A mixin uses the methods of the classes it ends up in.
+	if !value.exact {
+		for _, sub := range r.descendants(value.jsSymbol) {
+			for _, owner := range r.jsLineage(sub) {
+				if found := methodsOf(owner); len(found) > 0 && !(value.super && owner == value.jsSymbol) {
+					if !slices.Contains(matches, found[0]) {
+						matches = append(matches, found...)
 					}
+					break
 				}
 			}
 		}
-		return matches, true
+		if len(matches) > 0 {
+			return matches, true
+		}
 	}
-	return nil, false
+	external, unknown := r.pyOutside(line)
+	return nil, !unknown && (external || value.super)
 }
 
-var jsPathStep = regexp.MustCompile(`[@!]|\[\]|\(\)|\.([^.()\[\]@!]+)(\(\))?`)
+// descendants returns the classes that extend t, directly or not.
+func (r *Resolver) descendants(t jsSymbol) []jsSymbol {
+	all := []jsSymbol{t}
+	for i := 0; i < len(all); i++ {
+		for _, sub := range r.subclasses(all[i]) {
+			if !slices.Contains(all, sub) {
+				all = append(all, sub)
+			}
+		}
+	}
+	return all[1:]
+}
+
+// leadingTo returns v as the start of a longer path. What the methods of
+// something from a dependency return can be anything.
+func (v jsValue) leadingTo(steps [][]string) jsValue {
+	v.external = v.external && !slices.ContainsFunc(steps, func(s []string) bool { return s[1] == "" || s[2] != "" })
+	return v
+}
+
+var jsPathStep = regexp.MustCompile(`[@!^]|\[\]|\(\)|\.([^.()\[\]@!]+)(\(\))?`)
 
 // jsEval follows t.Path and returns the value it leads to, if it is known.
-func (r *Resolver) jsEval(t goType, fromDir string, depth int) (v jsValue, ok bool) {
+func (r *Resolver) jsEval(t goType, from string, depth int) (v jsValue, ok bool) {
 	if depth > 20 || t.Pkg == "" || t.Pkg == jsGlobal || t.Pkg == unknownType {
 		return v, false
 	}
-	symbols, known := r.js.find(t.Pkg, t.Type, fromDir)
+	symbols, known := r.js.find(t.Pkg, t.Type, from)
+	python := isPythonFile(from)
+	if python && known && len(symbols) == 0 {
+		v.external = r.pyExternal(t, from)
+	}
 	if !known || len(symbols) != 1 {
 		return v, false
 	}
@@ -91,24 +137,42 @@ func (r *Resolver) jsEval(t goType, fromDir string, depth int) (v jsValue, ok bo
 		if types == "" {
 			return false
 		}
-		next, ok := r.jsEval(parseGoType(types), path.Dir(owner.file), depth+1)
-		if ok {
+		next, ok := r.jsEval(parseGoType(types), owner.file, depth+1)
+		if ok || next.external {
 			v = next
 		}
 		return ok
 	}
 
 	steps := jsPathStep.FindAllStringSubmatch(t.Path, -1)
-	for _, step := range steps {
-		if module && step[0] != "()" && step[0] != "@" && step[0] != "!" {
-			if !r.isClass(v.jsSymbol) && !member(v.jsSymbol, "", v.name) {
+	for i, step := range steps {
+		rest := steps[i:]
+		if v.name == "*" { // a Python module
+			if step[1] == "" {
 				return v, false
 			}
+			if symbols, known = r.js.exported(v.file, step[1], make(map[jsSymbol]bool)); !known || len(symbols) != 1 {
+				return v, false
+			}
+			v.jsSymbol = symbols[0]
+			if step[2] == "" {
+				continue
+			}
+			step = []string{"()", "", ""}
 		}
+		if module && step[0] != "()" && step[0] != "@" && step[0] != "!" {
+			if !r.isClass(v.jsSymbol) && !member(v.jsSymbol, "", v.name) {
+				return v.leadingTo(rest), false
+			}
+		}
+		rest = steps[i+1:]
 		switch {
 		case step[0] == "@" || step[0] == "!":
 			if !module || v.instance {
 				return v, false
+			}
+			if python && !r.isClass(v.jsSymbol) && (!member(v.jsSymbol, "", v.name) || v.instance || v.elems > 0) {
+				return v.leadingTo(rest), false // not another name of a class
 			}
 			v.instance, v.exact = true, step[0] == "!"
 			for range 10 { // type A = B
@@ -117,9 +181,13 @@ func (r *Resolver) jsEval(t goType, fromDir string, depth int) (v jsValue, ok bo
 					break
 				}
 			}
+		case step[0] == "^":
+			v.super = true
+		case step[0] == "()" && python && !v.instance && r.isClass(v.jsSymbol):
+			v.instance, v.exact = true, true
 		case step[0] == "()":
 			if !module || !member(v.jsSymbol, "", v.name+"()") {
-				return v, false
+				return v.leadingTo(rest), false
 			}
 		case step[0] == "[]":
 			if v.elems == 0 {
@@ -134,18 +202,21 @@ func (r *Resolver) jsEval(t goType, fromDir string, depth int) (v jsValue, ok bo
 			v.elems -= lost
 		default:
 			found := false
-			for _, owner := range r.jsLineage(v.jsSymbol) {
+			for _, owner := range r.lineageOf(v) {
 				if found = member(owner, owner.name, step[1]+step[2]); found || r.jsHas(owner, step[1]) {
 					break
 				}
 			}
+			if !found && python && !v.external {
+				found = r.pyMember(&v, step[1], step[2] != "", member)
+			}
 			if !found {
-				return v, false
+				return v.leadingTo(rest), false
 			}
 		}
 		module = false
 	}
-	if module && !r.isClass(v.jsSymbol) && !member(v.jsSymbol, "", v.name) {
+	if module && v.name != "*" && !r.isClass(v.jsSymbol) && !member(v.jsSymbol, "", v.name) {
 		return v, false
 	}
 	v.elems += t.Elems
@@ -190,15 +261,27 @@ func (r *Resolver) isClass(s jsSymbol) bool {
 	})
 }
 
+// lineageOf returns the types that can define the members of v, nearest first.
+func (r *Resolver) lineageOf(v jsValue) []jsSymbol {
+	line := r.jsLineage(v.jsSymbol)
+	if v.super {
+		return line[1:]
+	}
+	return line
+}
+
 // jsLineage returns a type followed by those it extends, nearest first.
 func (r *Resolver) jsLineage(t jsSymbol) []jsSymbol {
+	if isPythonFile(t.file) {
+		return r.pyLineage(t)
+	}
 	line := []jsSymbol{t}
 	for i := 0; i < len(line) && len(line) < 50; i++ {
 		for _, row := range r.factRows(line[i].name, "") {
 			if filepath.ToSlash(row.file) != line[i].file {
 				continue
 			}
-			if base, ok := r.jsEval(parseGoType(row.types), path.Dir(line[i].file), 0); ok && !slices.Contains(line, base.jsSymbol) {
+			if base, ok := r.jsEval(parseGoType(row.types), line[i].file, 0); ok && !slices.Contains(line, base.jsSymbol) {
 				line = append(line, base.jsSymbol)
 			}
 		}
@@ -234,7 +317,7 @@ func (r *Resolver) eachJSBase(fact string, do func(sub, base jsSymbol) error) er
 			return fmt.Errorf("eachJSBase scan: %w", err)
 		}
 		file = filepath.ToSlash(file)
-		if base, ok := r.jsEval(parseGoType(types), path.Dir(file), 0); ok {
+		if base, ok := r.jsEval(parseGoType(types), file, 0); ok {
 			if err := do(jsSymbol{file, name}, base.jsSymbol); err != nil {
 				return err
 			}

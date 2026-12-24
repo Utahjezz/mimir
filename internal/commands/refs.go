@@ -33,7 +33,7 @@ var refsCmd = &cobra.Command{
 	Long: `Query the refs table for [root]. Use --caller, --callee, or --file to filter.
 With no flags, all indexed call sites are returned.
 Use --hotspot to print the top-N most-called symbols defined in the repository. Go,
-JavaScript and TypeScript calls count only if they can be resolved.
+JavaScript, TypeScript and Python calls count only if they can be resolved.
 When --workspace is set, [root] is ignored and the query fans out across all repos in the workspace.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runRefs,

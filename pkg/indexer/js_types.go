@@ -30,6 +30,8 @@ var jsBuiltin = goType{CallTarget: CallTarget{Pkg: jsGlobal}}
 var jsArrayMethods = map[string]int{
 	"filter": 0, "slice": 0, "concat": 0, "sort": 0, "reverse": 0,
 	"find": 1, "findLast": 1, "at": 1, "pop": 1, "shift": 1,
+	// Python
+	"copy": 0, "values": 0, "get": 1, "popleft": 1, "setdefault": 1, "__enter__": 1, "__aenter__": 1,
 }
 
 func jsStep(t goType, step string) goType {
@@ -236,13 +238,20 @@ func (s *jsScope) typeNameIsGlobal(n *tree_sitter.Node) bool {
 // same returns the type that alternatives have in common. Those that are null
 // do not count; any other unknown one makes the result unknown.
 func (s *jsScope) same(alternatives []*tree_sitter.Node, typeOf func(*tree_sitter.Node) goType) goType {
-	var typ goType
+	var types []goType
 	for _, a := range alternatives {
 		switch a.Utf8Text(s.code) {
 		case "null", "undefined", "void":
 			continue
 		}
-		t := typeOf(a)
+		types = append(types, typeOf(a))
+	}
+	return sameType(types)
+}
+
+func sameType(types []goType) goType {
+	var typ goType
+	for _, t := range types {
 		if class, ok := strings.CutSuffix(t.Path, "!"); ok && typ.Path == class+"@" {
 			t.Path = typ.Path
 		} else if class, ok := strings.CutSuffix(typ.Path, "!"); ok && t.Path == class+"@" {
