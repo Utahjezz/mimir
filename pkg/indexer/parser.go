@@ -195,15 +195,21 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 // Languages that do not have a registered call query (e.g. Python, JS) return
 // an empty slice without error — callers need not special-case them.
 func ExtractCalls(lang string, code []byte) ([]CallSite, error) {
-	calls, _, err := extractCalls(lang, code)
-	return calls, err
+	refs, err := extractRefs(lang, code)
+	return refs.calls, err
 }
 
-// extractCalls also returns the facts needed to resolve calls (Go only).
-func extractCalls(lang string, code []byte) ([]CallSite, []GoFact, error) {
+// fileRefs is what a file refers to, with what it declares for others to use.
+type fileRefs struct {
+	calls   []CallSite
+	facts   []GoFact   // Go only
+	exports []JSExport // JavaScript and TypeScript only
+}
+
+func extractRefs(lang string, code []byte) (fileRefs, error) {
 	def, ok := callLangMap[lang]
 	if !ok {
-		return nil, nil, nil
+		return fileRefs{}, nil
 	}
 
 	parser := tree_sitter.NewParser()
@@ -214,27 +220,32 @@ func extractCalls(lang string, code []byte) ([]CallSite, []GoFact, error) {
 
 	sites, err := runCallQuery(def.compiledCallQuery, tree, code)
 	if err != nil {
-		return nil, nil, fmt.Errorf("ExtractCalls runCallQuery: %w", err)
+		return fileRefs{}, fmt.Errorf("ExtractCalls runCallQuery: %w", err)
 	}
 	if def.compiledRefQuery != nil {
 		sites = append(sites, runRefQuery(def.compiledRefQuery, tree, code)...)
 	}
 
 	calls := make([]CallSite, 0, len(sites))
-	if lang != "go" {
+	switch lang {
+	case "go":
+	case "javascript", "typescript", "tsx":
+		scope := newJSScope(tree, code)
+		for _, site := range sites {
+			site.Target = scope.target(site)
+			calls = append(calls, site.CallSite)
+		}
+		return fileRefs{calls: append(calls, scope.valueRefs()...), exports: scope.exports}, nil
+	default:
 		for _, site := range sites {
 			calls = append(calls, site.CallSite)
 		}
-		switch lang {
-		case "javascript", "typescript", "tsx":
-			calls = append(calls, jsValueRefs(tree, code)...)
-		}
-		return calls, nil, nil
+		return fileRefs{calls: calls}, nil
 	}
 
 	imports, err := runImportQuery(importLangMap[lang].compiledImportQuery, tree, code)
 	if err != nil {
-		return nil, nil, fmt.Errorf("ExtractCalls runImportQuery: %w", err)
+		return fileRefs{}, fmt.Errorf("ExtractCalls runImportQuery: %w", err)
 	}
 	scope := newGoScope(imports, goScopeQuery(), tree, code)
 	for _, site := range sites {
@@ -255,7 +266,7 @@ func extractCalls(lang string, code []byte) ([]CallSite, []GoFact, error) {
 		}
 		calls = append(calls, site.CallSite)
 	}
-	return calls, scope.facts, nil
+	return fileRefs{calls: calls, facts: scope.facts}, nil
 }
 
 var goScopeQuery = sync.OnceValue(func() *tree_sitter.Query {

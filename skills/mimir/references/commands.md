@@ -232,16 +232,20 @@ mimir tree <root> [--files] [--depth N] [--no-refresh] [--json]
 List every call site that invokes a symbol. Use `--depth` for recursive tracing.
 
 ```bash
-mimir callers <root> <symbol> [--depth N] [--no-refresh] [--json]
+mimir callers <root> <symbol> [--file <path>] [--depth N] [--all] [--no-refresh] [--json]
 ```
 
 `<symbol>` can be qualified: `Type.Method`. Go calls are resolved through imports and the types of variables, struct fields and function results. Calls that cannot be resolved (interface methods, types from outside the index) are matched by name and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
 
-For a qualified symbol, name-only matches in files that do not import its package are counted on stderr but not listed. Add `--all` to list them. Other languages are matched by name only.
+JavaScript and TypeScript calls are resolved through imports: relative paths, `tsconfig.json` aliases, packages of the same repository, re-exports, default and renamed imports. Method calls (`obj.save()`) are matched by name only, as are all calls in other languages.
+
+If several files define `<symbol>`, use `--file <path>` to pick one. Name-only matches in files that do not import the chosen definition are then counted on stderr but not listed; add `--all` to list them.
 
 | Flag | Description |
 |------|-------------|
+| `--file <path>` | Only the definition in this file, relative to the root |
 | `--depth N` | Recursively trace callers N levels deep. `0` = unlimited. Default: 2 |
+| `--all` | Also list name-only matches in files that do not import the symbol |
 
 **Output (depth 2):**
 ```
@@ -319,7 +323,7 @@ mimir dead <root> [--type <type>] [--file <path>] [--unexported] [--no-refresh] 
 | `--file <str>` | Filter by file path substring |
 | `--unexported` | Only unexported symbols (reduces false positives from public APIs) |
 
-**Warning:** Go calls are resolved, but calls through interfaces or on types from outside the index, and all calls in other languages, match by name only. Methods that a Go interface in the index requires are never reported. In JavaScript and TypeScript, functions that only a framework calls (Next.js pages, NestJS endpoints) are reported, and so are default exports imported under another name: check for those before deleting anything. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
+**Warning:** Go calls and JavaScript/TypeScript imports are resolved, but Go calls through interfaces or on types from outside the index, JavaScript/TypeScript method calls, and all calls in other languages match by name only. Methods that a Go interface in the index requires are never reported. In JavaScript and TypeScript, functions that only a framework calls (Next.js pages, NestJS endpoints) are reported: check for those before deleting anything. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
 
 ## Symbol Types
 

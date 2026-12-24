@@ -68,7 +68,7 @@ mimir tree <path> --depth 3           # Directory structure with symbol counts
 | **Prefix search** | `mimir search <root> --like "process"` | SQL LIKE prefix match |
 | **What does this file import?** | `mimir imports <root> --file <path>` | Lists import statements for one indexed source file |
 | **Who imports this module/package?** | `mimir imports <root> --module <path>` | Great for module boundary checks and rename impact |
-| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works for Go; verify `[name-only]` rows |
+| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works for Go, `--file <path>` picks one of several definitions; verify `[name-only]` rows |
 | **What does this function call?** | `mimir refs <root> --caller <name>` | Outbound references |
 | **Simulate refactor impact** | `mimir impact simulate <root> --symbol <name> --change <descriptor>` | Returns risk + planning signals before editing |
 | **Most-called symbols (hotspots)** | `mimir refs <root> --hotspot` | Great for finding load-bearing code |

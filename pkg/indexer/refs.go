@@ -30,6 +30,10 @@ type RefQuery struct {
 	// withFields includes x.f values that are most likely field accesses. Only
 	// a Resolver can tell the few that are methods.
 	withFields bool
+
+	// exportedAs selects references to any of these names, be it the callee's
+	// own or the one a JavaScript module exports it as.
+	exportedAs []string
 }
 
 // SearchRefs queries the refs table using the filters in q.
@@ -53,6 +57,15 @@ func SearchRefs(db *sql.DB, q RefQuery) ([]RefRow, error) {
 		args = append(args, q.CalleeName)
 	}
 
+	if len(q.exportedAs) > 0 {
+		in := "(?" + strings.Repeat(", ?", len(q.exportedAs)-1) + ")"
+		conds = append(conds, "(callee_name IN "+in+" OR target_type IN "+in+")")
+		for range 2 {
+			for _, name := range q.exportedAs {
+				args = append(args, name)
+			}
+		}
+	}
 	if !q.withFields {
 		conds = append(conds, "target_type NOT LIKE '"+maybeField+"%'")
 	}

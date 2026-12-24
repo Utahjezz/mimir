@@ -2,8 +2,8 @@ package indexer
 
 // resolve.go — decides which definitions a call site can refer to.
 //
-// Go call sites carry a target derived from syntax alone when the file is
-// indexed (see goScope). Matching targets to definitions happens at query
+// Go, JavaScript and TypeScript call sites carry a target derived from syntax
+// alone when the file is indexed (see goScope and jsScope). Matching targets to definitions happens at query
 // time, so re-indexing one file never invalidates another file's references.
 // Other languages have no targets: their references match by name.
 
@@ -33,6 +33,10 @@ import (
 // ".New().client" or ".items[]"; "()1" is the second result of a call. GoFacts
 // say which types that goes through.
 //
+// In JavaScript and TypeScript, Pkg is a module, as in jsStoredModule, and Type
+// the name it exports the callee as, if different from the callee's own. A
+// module "<global>" means the callee is not declared in the repository.
+//
 // ExtractCalls does not know the file's path, so it reports the file's own
 // package as "."; WriteFile expands it to "./dir".
 type CallTarget struct {
@@ -57,7 +61,8 @@ type Resolver struct {
 	packages map[string]string   // directory → import path
 	facts    map[factKey][]goFactRow
 	members  map[factKey][]goType
-	err      error // first failure to read facts
+	js       *jsModules // loaded when first needed
+	err      error      // first failure to read facts
 }
 
 type factKey struct{ pkg, parent, name string }
@@ -67,7 +72,7 @@ type goFactRow struct{ file, types string }
 type resolverKey struct {
 	name   string
 	target CallTarget
-	isGo   bool
+	from   string // what else matters about the caller, see CallOrigin
 }
 
 type resolution struct {
@@ -143,7 +148,7 @@ func (r *Resolver) inPackageOf(file string, defs []SymbolRow) (bool, error) {
 // Candidates returns the definitions ref can refer to. exact is true when the
 // target is known, false when ref was only matched by name.
 func (r *Resolver) Candidates(ref RefRow) (defs []SymbolRow, exact bool, err error) {
-	key := resolverKey{ref.CalleeName, ref.Target, isGoFile(ref.CallerFile)}
+	key := resolverKey{ref.CalleeName, ref.Target, CallOrigin(ref)}
 	if res, ok := r.results[key]; ok {
 		return res.defs, res.exact, nil
 	}
@@ -151,7 +156,11 @@ func (r *Resolver) Candidates(ref RefRow) (defs []SymbolRow, exact bool, err err
 	if err != nil {
 		return nil, false, err
 	}
-	defs, exact = r.resolve(key, all)
+	if isJSFile(ref.CallerFile) && ref.Target != (CallTarget{}) {
+		defs, exact = r.resolveJS(key, all)
+	} else {
+		defs, exact = r.resolve(key, all)
+	}
 	if r.err != nil {
 		return nil, false, r.err
 	}
@@ -159,11 +168,97 @@ func (r *Resolver) Candidates(ref RefRow) (defs []SymbolRow, exact bool, err err
 	return defs, exact, nil
 }
 
+func (r *Resolver) loadJS() (err error) {
+	if r.js == nil {
+		r.js, err = loadJSModules(r.db)
+	}
+	return err
+}
+
+// importsAnyOf reports whether file, in JavaScript or TypeScript, contains one
+// of defs or imports a module that exports it.
+func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
+	if err := r.loadJS(); err != nil {
+		return false, err
+	}
+	file = filepath.ToSlash(file)
+	imports, ok := r.imports[file]
+	if !ok {
+		rows, err := SearchImports(r.db, ImportQuery{FilePath: file})
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			imports = append(imports, jsStoredModule(file, row.ImportPath))
+		}
+		r.imports[file] = imports
+	}
+	for _, d := range defs {
+		if filepath.ToSlash(d.FilePath) == file {
+			return true, nil
+		}
+		for _, module := range imports {
+			symbols, known := r.js.find(module, d.Name, path.Dir(file))
+			if !known || slices.Contains(symbols, jsSymbol{filepath.ToSlash(d.FilePath), d.Name}) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// CallOrigin returns the part of the caller's path that affects resolution: the
+// extension, preceded by the directory if that decides where an import leads.
+func CallOrigin(ref RefRow) string {
+	file := filepath.ToSlash(ref.CallerFile)
+	if isJSFile(file) && ref.Target.Pkg != "" && ref.Target.Pkg != jsGlobal && !strings.HasPrefix(ref.Target.Pkg, "./") {
+		return path.Dir(file) + "/x" + path.Ext(file)
+	}
+	return "x" + path.Ext(file)
+}
+
+// canCall reports whether code in one file can refer to code in the other by
+// name, given their languages.
+func canCall(from, to string) bool {
+	return isGoFile(from) == isGoFile(to) && isJSFile(from) == isJSFile(to)
+}
+
+func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, bool) {
+	if key.target.Pkg == jsGlobal {
+		return nil, true
+	}
+	if r.err = r.loadJS(); r.err != nil {
+		return nil, false
+	}
+	name := key.target.Type
+	if name == "" {
+		name = key.name
+	}
+	symbols, known := r.js.find(key.target.Pkg, name, path.Dir(key.from))
+	if !known {
+		return r.resolve(resolverKey{name: key.name, from: key.from}, all)
+	}
+	var matches []SymbolRow
+	for _, symbol := range symbols {
+		defs, err := r.Definitions(symbol.name)
+		if err != nil {
+			r.err = err
+			return nil, false
+		}
+		for _, d := range defs {
+			if filepath.ToSlash(d.FilePath) == symbol.file && d.Type != Method && !slices.Contains(matches, d) {
+				matches = append(matches, d)
+			}
+		}
+	}
+	return matches, true
+}
+
 func (r *Resolver) resolve(key resolverKey, all []SymbolRow) ([]SymbolRow, bool) {
 	var sameLanguage, methods []SymbolRow
 	for _, d := range all {
-		if isGoFile(d.FilePath) != key.isGo {
-			continue // Go never calls another language by name, nor the reverse
+		if !canCall(key.from, d.FilePath) {
+			continue
 		}
 		sameLanguage = append(sameLanguage, d)
 		if d.Parent != "" {

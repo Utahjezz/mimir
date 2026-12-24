@@ -116,7 +116,7 @@ func (b *packageBuilder) resolveCalleePackage(ref indexer.RefRow) (pkg string, o
 	if ref.CalleeName == "" {
 		return "", false, nil
 	}
-	key := indexer.RefRow{CalleeName: ref.CalleeName, Target: ref.Target, CallerFile: path.Ext(ref.CallerFile)}
+	key := indexer.RefRow{CalleeName: ref.CalleeName, Target: ref.Target, CallerFile: indexer.CallOrigin(ref)}
 	if cached, ok := b.calleeCache[key]; ok {
 		return cached.pkg, cached.ok, nil
 	}

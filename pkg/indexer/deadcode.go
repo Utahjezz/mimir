@@ -143,38 +143,37 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 		r.defs[d.Name] = append(r.defs[d.Name], d)
 	}
 
-	rows, err := db.Query(`SELECT DISTINCT callee_name, target_pkg, target_type, target_path FROM refs`)
-	if err != nil {
-		return nil, fmt.Errorf("usedDefinitions query: %w", err)
-	}
-	defer rows.Close()
-
 	used := make(map[symbolID]bool)
-	for rows.Next() {
-		var ref RefRow
-		if err := rows.Scan(&ref.CalleeName, &ref.Target.Pkg, &ref.Target.Type, &ref.Target.Path); err != nil {
-			return nil, fmt.Errorf("usedDefinitions scan: %w", err)
+	mark := func(ref RefRow) error {
+		defs, _, err := r.Candidates(ref)
+		for _, d := range defs {
+			used[d.id()] = true
 		}
-		if _, defined := r.defs[ref.CalleeName]; !defined {
-			continue
-		}
-		// Only Go references have a target; one without can be in any language.
-		callers := []string{"x.go"}
-		if ref.Target == (CallTarget{}) {
-			callers = append(callers, "x")
-		}
-		for _, ref.CallerFile = range callers {
-			defs, _, err := r.Candidates(ref)
-			if err != nil {
-				return nil, err
-			}
-			for _, d := range defs {
-				used[d.id()] = true
-			}
-		}
+		return err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("usedDefinitions rows: %w", err)
+
+	// The caller's path only matters for JavaScript and TypeScript. Without it,
+	// SQLite can answer the first query from an index.
+	err = eachTarget(db, `SELECT DISTINCT callee_name, target_pkg, target_type, target_path, '' FROM refs`, func(ref RefRow) error {
+		if _, defined := r.defs[ref.CalleeName]; !defined {
+			return nil
+		}
+		ref.CallerFile = "x.go"
+		if err := mark(ref); err != nil || ref.Target != (CallTarget{}) {
+			return err
+		}
+		ref.CallerFile = "x" // without a target, it can be in any other language
+		return mark(ref)
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = eachTarget(db, `
+		SELECT DISTINCT callee_name, target_pkg, target_type, target_path, caller_file
+		FROM refs WHERE caller_file IN (
+			SELECT path FROM files WHERE language IN ('javascript', 'typescript', 'tsx'))`, mark)
+	if err != nil {
+		return nil, err
 	}
 
 	// A method that an interface asks for has to exist, even if never called.
@@ -190,6 +189,24 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 		}
 	}
 	return used, nil
+}
+
+func eachTarget(db *sql.DB, query string, do func(RefRow) error) error {
+	rows, err := db.Query(query)
+	if err != nil {
+		return fmt.Errorf("eachTarget query: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref RefRow
+		if err := rows.Scan(&ref.CalleeName, &ref.Target.Pkg, &ref.Target.Type, &ref.Target.Path, &ref.CallerFile); err != nil {
+			return fmt.Errorf("eachTarget scan: %w", err)
+		}
+		if err := do(ref); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // interfaceMethods returns the names of the methods in indexed Go interfaces:

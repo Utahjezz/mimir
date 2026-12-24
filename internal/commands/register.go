@@ -80,7 +80,8 @@ func Register(root *cobra.Command) {
 	callersCmd.Flags().BoolVar(&callersJSON, "json", false, "Output results as JSON")
 	callersCmd.Flags().IntVar(&callersDepth, "depth", 2, "Recursion depth for caller traversal (0 = unlimited)")
 	callersCmd.Flags().BoolVar(&callersNoRefresh, "no-refresh", false, "Skip automatic re-index before querying")
-	callersCmd.Flags().BoolVar(&callersAll, "all", false, "Also list name-only matches in files that do not import the symbol's package")
+	callersCmd.Flags().BoolVar(&callersAll, "all", false, "Also list name-only matches in files that do not import the symbol")
+	callersCmd.Flags().StringVar(&callersFile, "file", "", "Only the definition of the symbol in this file, relative to the root")
 	root.AddCommand(callersCmd)
 
 	// dead
