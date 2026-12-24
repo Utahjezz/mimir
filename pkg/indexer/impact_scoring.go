@@ -296,6 +296,10 @@ func confidenceForImpact(item ImpactItem, score int, cfg ImpactScoringConfig) fl
 	if containsReason(item.ReasonCodes, ImpactReasonManualReviewRequired) {
 		confidence -= 0.05
 	}
+	if containsReason(item.ReasonCodes, ImpactReasonAmbiguousSymbolName) {
+		// The call may target another symbol: always below planningLowConfidenceThreshold.
+		confidence = min(confidence, 0.5)
+	}
 	return clampFloat(confidence, cfg.MinConfidence, cfg.MaxConfidence)
 }
 
