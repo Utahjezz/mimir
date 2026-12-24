@@ -240,6 +240,9 @@ func (s *pyFile) visit(n *tree_sitter.Node, sc *pyScope) {
 		if p := n.Parent(); p.Kind() != "call" || p.ChildByFieldName("function").Id() != n.Id() {
 			s.value(n, "value", nil)
 		}
+	case "call":
+		s.fixtureCall(n, sc)
+		s.visitChildren(n, sc)
 	default:
 		s.visitChildren(n, sc)
 	}
@@ -315,6 +318,7 @@ func (s *pyFile) function(n *tree_sitter.Node, sc *pyScope) {
 	s.visit(n.ChildByFieldName("return_type"), sc)
 	inner := sc.open(byteRange(body))
 	s.parameters(n, inner, sc)
+	s.fixtures(n, sc)
 	s.visitChildren(body, inner)
 }
 
@@ -587,6 +591,10 @@ func (s *pyFile) valueRefs() []CallSite {
 
 	var refs []CallSite
 	for _, v := range s.values {
+		if v.capture == "fixture" {
+			refs = append(refs, v.CallSite)
+			continue
+		}
 		if v.capture == "value" {
 			bindings := s.lookup(v.CalleeName, v.at)
 			if len(bindings) == 0 && !s.hasStar || slices.ContainsFunc(bindings, func(b *pyBinding) bool {

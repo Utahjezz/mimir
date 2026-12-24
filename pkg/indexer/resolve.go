@@ -285,9 +285,13 @@ func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 }
 
 // CallOrigin returns the part of the caller's path that affects resolution: the
-// extension, preceded by the directory if that decides where an import leads.
+// extension, preceded by the directory if that decides where an import leads,
+// or the whole path for a pytest fixture.
 func CallOrigin(ref RefRow) string {
 	file := filepath.ToSlash(ref.CallerFile)
+	if strings.HasPrefix(ref.Target.Pkg, pytestFixture) {
+		return file
+	}
 	if usesModules(file) && ref.Target.Pkg != "" && ref.Target.Pkg != jsGlobal && !strings.HasPrefix(ref.Target.Pkg, "./") {
 		return path.Dir(file) + "/x" + path.Ext(file)
 	}
@@ -315,6 +319,9 @@ func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, boo
 	}
 	if r.err = r.loadJS(); r.err != nil {
 		return nil, false
+	}
+	if strings.HasPrefix(key.target.Pkg, pytestFixture) {
+		return r.resolveFixture(key)
 	}
 	if isPythonFile(key.from) && (key.target.Path != "" || key.target.Type == unknownType) {
 		return r.resolvePyMember(key, all)

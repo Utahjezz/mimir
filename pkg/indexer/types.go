@@ -4,7 +4,7 @@ import "time"
 
 // indexVersion is bumped when the on-disk format changes in a breaking way,
 // or when existing indexes hold wrong data and must be rebuilt.
-const indexVersion = 18
+const indexVersion = 19
 
 // SchemaVersion returns the current index schema version.
 // Exposed so CLI commands can print it alongside the binary version.
