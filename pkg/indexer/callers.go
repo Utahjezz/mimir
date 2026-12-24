@@ -26,6 +26,7 @@ type CallerRow struct {
 	Unlikely bool `json:"unlikely,omitempty"`
 
 	callerParent string
+	callee       symbolID // if resolved, the definition called, or the nearest of several
 }
 
 // CallerNode is one node in a recursive call graph tree returned by
@@ -133,7 +134,12 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 				return nil, err
 			}
 		}
+		var callee symbolID
+		if exact && len(candidates) > 0 {
+			callee = candidates[0].id()
+		}
 		results = append(results, CallerRow{
+			callee:       callee,
 			Unlikely:     !likely,
 			CallerFile:   ref.CallerFile,
 			CallerName:   ref.CallerName,
@@ -149,13 +155,17 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 // renamedRefs returns the JavaScript and TypeScript references that may reach a
 // symbol called name under another one, such as that of a default import.
 func (r *Resolver) renamedRefs(name string) ([]RefRow, error) {
+	args := []any{name}
+	for _, n := range r.renamed[name] {
+		args = append(args, n)
+	}
 	rows, err := r.db.Query(`
 		WITH RECURSIVE names(name) AS (
-			SELECT ?
+			VALUES (?)`+strings.Repeat(", (?)", len(args)-1)+`
 			UNION
 			SELECT e.name FROM js_exports e JOIN names n ON e.local = n.name WHERE e.name != '*'
 		)
-		SELECT name FROM names`, name)
+		SELECT name FROM names`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("renamedRefs query: %w", err)
 	}

@@ -476,6 +476,51 @@ export const callers = tool({
 })
 
 // ---------------------------------------------------------------------------
+// mimir – impact (diff)
+// ---------------------------------------------------------------------------
+export const impact_diff = tool({
+  description:
+    "List what the changes since a branch or commit can affect, uncommitted changes included: " +
+    "calls to definitions that were deleted, renamed or moved, affected callers by depth, and " +
+    "the test files to run. Use this after changing code, or to review a branch.",
+  args: {
+    root: tool.schema
+      .string()
+      .describe("Absolute or relative path to the repository root"),
+    base: tool.schema
+      .string()
+      .describe("Branch, tag or commit to compare with, e.g. main. HEAD means uncommitted changes only"),
+    max_depth: tool.schema
+      .number()
+      .int()
+      .optional()
+      .describe("Levels of callers to follow (0 = unlimited, default 3)"),
+    limit: tool.schema
+      .number()
+      .int()
+      .optional()
+      .describe("Lines to print in each section (0 = all, default 20); JSON output is never cut"),
+    json: tool.schema
+      .boolean()
+      .optional()
+      .describe("Return results as JSON"),
+    no_refresh: tool.schema
+      .boolean()
+      .optional()
+      .describe("Skip automatic re-index before the analysis"),
+  },
+  async execute(args, _context) {
+    const bin = mimirBin()
+    const flags: string[] = ["--diff", args.base]
+    if (args.max_depth !== undefined) flags.push("--max-depth", String(args.max_depth))
+    if (args.limit !== undefined) flags.push("--limit", String(args.limit))
+    if (args.json)       flags.push("--json")
+    if (args.no_refresh) flags.push("--no-refresh")
+    return run(Bun.$`${bin} impact ${args.root} ${flags}`)
+  },
+})
+
+// ---------------------------------------------------------------------------
 // mimir – impact simulate
 // ---------------------------------------------------------------------------
 export const impact_simulate = tool({

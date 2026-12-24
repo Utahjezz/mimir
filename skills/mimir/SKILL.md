@@ -70,6 +70,7 @@ mimir tree <path> --depth 3           # Directory structure with symbol counts
 | **Who imports this module/package?** | `mimir imports <root> --module <path>` | Great for module boundary checks and rename impact |
 | **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works, `--file <path>` picks one of several definitions; verify `[name-only]` rows |
 | **What does this function call?** | `mimir refs <root> --caller <name>` | Outbound references |
+| **What can this branch break?** | `mimir impact <root> --diff main` | Broken calls, affected callers and test files, for commits and uncommitted changes. Verify `[name-only]` rows |
 | **Simulate refactor impact** | `mimir impact simulate <root> --symbol <name> --change <descriptor>` | Returns risk + planning signals before editing |
 | **Most-called symbols (hotspots)** | `mimir refs <root> --hotspot` | Great for finding load-bearing code |
 | **Dead code detection** | `mimir dead <root> --unexported` | `--unexported` reduces false positives |
@@ -107,6 +108,14 @@ mimir callers /path/to/repo MyFunction            # who depends on this?
 mimir callers /path/to/repo MyFunction --depth 3  # deeper impact analysis
 mimir refs /path/to/repo --caller MyFunction      # what does it call?
 ```
+
+### After changing code, or when reviewing a branch
+```bash
+mimir impact /path/to/repo --diff main            # broken calls, affected callers, test files
+mimir impact /path/to/repo --diff HEAD --json     # uncommitted changes only
+```
+
+Fix the broken calls first, then run the listed test files.
 
 ### Import and dependency analysis
 ```bash

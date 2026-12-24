@@ -21,15 +21,23 @@ var (
 )
 
 var impactCmd = &cobra.Command{
-	Use:   "impact",
-	Short: "Counterfactual impact analysis commands",
-	Long: `Estimate the blast radius of hypothetical symbol changes.
+	Use:   "impact [root]",
+	Short: "Find what the changes of a branch, or a hypothetical change, can affect",
+	Long: `With --diff <base>, list what the changes since <base> can affect: the commits
+on the current branch since it left <base>, and everything not committed yet.
+<base> is a branch, a tag or a commit; root defaults to the current directory.
 
-Use the simulate subcommand to parse a proposed change and prepare an
-impact-simulation input payload for downstream analysis.`,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		return cmd.Help()
-	},
+It reports the changed symbols, the calls that still refer to definitions that
+were deleted, renamed or moved, the callers affected at each depth, and the test
+files among them. Affected callers found through a call matched by name only are
+listed apart, marked [name-only]. Only calls are followed: uses of types,
+constants and variables are not.
+
+Use the simulate subcommand to estimate the risk of a change to one symbol
+before making it.`,
+	Example: "  mimir impact --diff main\n  mimir impact ./myrepo --diff origin/main --max-depth 1 --json",
+	Args:    cobra.MaximumNArgs(1),
+	RunE:    runImpactDiff,
 }
 
 var impactSimulateCmd = &cobra.Command{
