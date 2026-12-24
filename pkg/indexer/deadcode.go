@@ -14,9 +14,11 @@ package indexer
 //     languages without call extraction will report all their symbols as dead.
 //   - Functions invoked by the Go runtime (main, init) and the testing framework
 //     (Test*, Benchmark*, Example*, Fuzz*) are excluded automatically because they
-//     are never called as ordinary call sites in source code.
+//     are never called as ordinary call sites in source code. So are, in Python,
+//     test functions, special methods such as __str__, and functions that a
+//     decorator from elsewhere may register, such as @app.get("/").
 //   - Functions passed as values (e.g. RunE: runCmd in cobra commands) are tracked
-//     (RefQueries, or jsValueRefs for JS/TS) and correctly excluded from dead code results.
+//     (RefQueries, or valueRefs for JS/TS and Python) and correctly excluded from dead code results.
 
 import (
 	"database/sql"
@@ -113,7 +115,7 @@ func FindDeadSymbols(db *sql.DB, q DeadCodeQuery) ([]DeadSymbol, error) {
 		if err := rows.Scan(&d.Name, &d.Type, &d.FilePath, &d.Line, &parent); err != nil {
 			return nil, fmt.Errorf("FindDeadSymbols scan: %w", err)
 		}
-		if used[symbolID{d.FilePath, parent, d.Name}] {
+		if used[symbolID{d.FilePath, parent, d.Name}] || isPythonFile(d.FilePath) && pyIsRunByOthers(d.Name) {
 			continue
 		}
 		if q.UnexportedOnly && !isUnexported(d.Name, d.FilePath) {
@@ -147,7 +149,7 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 		return err
 	}
 
-	// The caller's path only matters for JavaScript and TypeScript. Without it,
+	// The caller's path only matters for JavaScript, TypeScript and Python. Without it,
 	// SQLite can answer the first query from an index.
 	err = eachTarget(db, `SELECT DISTINCT callee_name, target_pkg, target_type, target_path, '' FROM refs`, func(ref RefRow) error {
 		if _, defined := r.defs[ref.CalleeName]; !defined {
@@ -166,9 +168,25 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 	err = eachTarget(db, `
 		SELECT DISTINCT callee_name, target_pkg, target_type, target_path, caller_file
 		FROM refs WHERE caller_file IN (
-			SELECT path FROM files WHERE language IN ('javascript', 'typescript', 'tsx'))`, mark)
+			SELECT path FROM files WHERE language IN ('javascript', 'typescript', 'tsx', 'python'))`, mark)
 	if err != nil {
 		return nil, err
+	}
+
+	registered, err := db.Query(`SELECT file_path, parent, substr(name, 2) FROM type_facts WHERE name LIKE '@%'`)
+	if err != nil {
+		return nil, fmt.Errorf("usedDefinitions registered: %w", err)
+	}
+	defer registered.Close()
+	for registered.Next() {
+		var id symbolID
+		if err := registered.Scan(&id.file, &id.parent, &id.name); err != nil {
+			return nil, fmt.Errorf("usedDefinitions registered: %w", err)
+		}
+		used[id] = true
+	}
+	if err := registered.Err(); err != nil {
+		return nil, fmt.Errorf("usedDefinitions registered: %w", err)
 	}
 
 	// A method that an interface asks for has to exist, even if never called.

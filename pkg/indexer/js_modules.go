@@ -104,6 +104,9 @@ type jsModules struct {
 	configs  map[string]jsConfig  // by path
 	exports  map[string][]JSExport
 	paths    map[string]jsPaths // by directory
+
+	pyDirs  map[string]bool     // directories containing Python files, at any depth
+	pyRoots map[string][]string // Python package → directories it can be imported from
 }
 
 func loadJSModules(db *sql.DB) (*jsModules, error) {
@@ -121,6 +124,7 @@ func loadJSModules(db *sql.DB) (*jsModules, error) {
 	for file := range indexed {
 		m.files[filepath.ToSlash(file)] = true
 	}
+	m.loadPython()
 
 	configs, err := db.Query(`SELECT path, content FROM js_configs ORDER BY path`)
 	if err != nil {
@@ -166,12 +170,16 @@ func loadJSModules(db *sql.DB) (*jsModules, error) {
 	return m, exports.Err()
 }
 
-// find returns the symbols that name, exported by module, can stand for. known
-// is false if the module is part of the repository but could not be found.
-func (m *jsModules) find(module, name, fromDir string) (symbols []jsSymbol, known bool) {
-	file, known := m.resolve(module, fromDir)
+// find returns the symbols that name, exported by module, can stand for in the
+// file from. known is false if the module is part of the repository but could
+// not be found. A symbol called "*" is a module itself (Python only).
+func (m *jsModules) find(module, name, from string) (symbols []jsSymbol, known bool) {
+	file, known := m.resolve(module, from)
 	if file == "" {
 		return nil, known
+	}
+	if name == "*" {
+		return []jsSymbol{{file, name}}, true
 	}
 	return m.exported(file, name, make(map[jsSymbol]bool))
 }
@@ -184,7 +192,7 @@ func (m *jsModules) exported(file, name string, seen map[jsSymbol]bool) (symbols
 	seen[at] = true
 	known = true
 	follow := func(e JSExport, name string) {
-		target, ok := m.resolve(e.Source, path.Dir(file))
+		target, ok := m.resolve(e.Source, file)
 		known = known && ok
 		if target != "" {
 			found, ok := m.exported(target, name, seen)
@@ -198,29 +206,47 @@ func (m *jsModules) exported(file, name string, seen map[jsSymbol]bool) (symbols
 			symbols = append(symbols, jsSymbol{file, e.Local})
 		case e.Local != "*":
 			follow(e, e.Local)
+		case isPythonFile(file): // import x
+			target, ok := m.resolve(e.Source, file)
+			if known = known && ok; target != "" {
+				symbols = append(symbols, jsSymbol{target, "*"})
+			}
 		}
 	}
 	if len(symbols) > 0 || !known {
 		return symbols, known
 	}
+	if sub := m.pySubmodule(file, name); sub != "" {
+		return []jsSymbol{{sub, "*"}}, true
+	}
 	for _, e := range m.exports[file] {
 		if e.Name == "*" && name != "default" {
 			follow(e, name)
+			if isPythonFile(file) { // from x import * leaves out the modules in x
+				symbols = slices.DeleteFunc(symbols, func(s jsSymbol) bool { return s.name == "*" })
+			}
 		}
 	}
 	if len(symbols) == 0 {
+		if isPythonFile(file) && (len(seen) > 1 || slices.ContainsFunc(m.exports[file], func(e JSExport) bool { return e.Name == name && e.Source != "" })) {
+			return nil, known // not in this file
+		}
 		symbols = []jsSymbol{at} // not exported, but used within the file
 	}
 	return symbols, known
 }
 
 // resolve returns the indexed file behind a module as stored by
-// jsStoredModule, or "". known is false if it should have been found.
-func (m *jsModules) resolve(module, fromDir string) (file string, known bool) {
+// jsStoredModule, or "". known is false if it should have been found. from is
+// the file using it.
+func (m *jsModules) resolve(module, from string) (file string, known bool) {
+	if isPythonFile(from) {
+		return m.pyResolve(module, from)
+	}
 	if local, ok := strings.CutPrefix(module, "./"); ok {
 		return m.file(local), true
 	}
-	paths := m.pathsFor(fromDir)
+	paths := m.pathsFor(path.Dir(from))
 	targets, aliased := matchJSPattern(paths.paths, module)
 	for _, target := range targets {
 		if f := m.file(target); f != "" {

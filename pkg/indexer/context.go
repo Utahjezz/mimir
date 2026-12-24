@@ -301,7 +301,9 @@ func (c *contextBuilder) externalName(ref RefRow) string {
 		return ""
 	case isGoFile(ref.CallerFile) && local && t.Type == "" && t.Path == "":
 		return "" // len, string and the like
-	case isJSFile(ref.CallerFile) && t.Path != "":
+	case ref.CalleeName == "__init__":
+		return "" // listed as the class
+	case usesModules(ref.CallerFile) && t.Path != "":
 		// The index does not tell x.f() from x.f, which is most often data.
 		if !strings.Contains(strings.Join(c.source(ref.CallerFile, ref.Line, ref.Line), ""), ref.CalleeName+"(") {
 			return ""

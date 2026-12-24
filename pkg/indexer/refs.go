@@ -105,7 +105,7 @@ type HotspotEntry struct {
 }
 
 // HotspotSymbols returns the limit most-called symbols defined in the index.
-// Go, JavaScript and TypeScript calls count only if they were resolved. In other
+// Go, JavaScript, TypeScript and Python calls count only if they were resolved. In other
 // languages, where calls match by name, definitions sharing a name are counted
 // as one, under the path of the first.
 func HotspotSymbols(db *sql.DB, limit int) ([]HotspotEntry, error) {
@@ -135,7 +135,7 @@ func HotspotSymbols(db *sql.DB, limit int) ([]HotspotEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("HotspotSymbols: %w", err)
 		}
-		if len(defs) > 0 && (exact || !isGoFile(ref.CallerFile) && !isJSFile(ref.CallerFile)) {
+		if len(defs) > 0 && (exact || !isGoFile(ref.CallerFile) && !usesModules(ref.CallerFile)) {
 			counts[defs[0].id()] += n
 		}
 	}

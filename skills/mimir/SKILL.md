@@ -195,7 +195,7 @@ For the concrete step-by-step flow, use `references/workspaces.md` → **Link Di
 ## Important Caveats
 
 1. **Always index first** — all query commands need an existing index (except `symbols` and `symbol` in file mode)
-2. **Dead-code is precise only for resolved Go, JavaScript and TypeScript calls** — other calls match by name, so false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
+2. **Dead-code is precise only for resolved Go, JavaScript, TypeScript and Python calls** — other calls match by name, so false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
 3. **Framework entry points show as "dead"** — route handlers, decorators, fixtures are called by frameworks, not directly in code. These are expected false positives
 4. **Imports are path-oriented** — use `imports` for module/package dependency questions, not `search`
 

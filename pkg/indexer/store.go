@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS refs (
 CREATE INDEX IF NOT EXISTS idx_refs_caller_file ON refs(caller_file);
 CREATE INDEX IF NOT EXISTS idx_refs_caller_name ON refs(caller_name);
 CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name, target_pkg, target_type, target_path);
+CREATE INDEX IF NOT EXISTS idx_refs_target_type ON refs(target_type);
 
 CREATE TABLE IF NOT EXISTS type_facts (
     file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
@@ -125,6 +126,7 @@ CREATE TABLE IF NOT EXISTS js_exports (
 );
 
 CREATE INDEX IF NOT EXISTS idx_js_exports_file ON js_exports(file_path);
+CREATE INDEX IF NOT EXISTS idx_js_exports_local ON js_exports(local, name);
 
 CREATE TABLE IF NOT EXISTS js_configs (
     path    TEXT PRIMARY KEY,
@@ -396,7 +398,7 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 
 		for _, c := range entry.Calls {
 			caller := enclosingSymbol(entry.Symbols, c.Line)
-			if isJSFile(rel) {
+			if usesModules(rel) {
 				c.Target.Pkg = jsStoredModule(filepath.ToSlash(rel), c.Target.Pkg)
 			} else if c.Target.Pkg == "." {
 				c.Target.Pkg = "./" + path.Dir(filepath.ToSlash(rel))
@@ -415,7 +417,7 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 		defer factStmt.Close()
 
 		for _, f := range entry.TypeFacts {
-			if isJSFile(rel) {
+			if usesModules(rel) {
 				typ := parseGoType(f.Types)
 				typ.Pkg = jsStoredModule(filepath.ToSlash(rel), typ.Pkg)
 				f.Types = typ.String()

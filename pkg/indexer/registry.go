@@ -127,7 +127,6 @@ var registeredCallLanguages = []struct {
 		callDefinition: callDefinition{
 			language:  python.Language,
 			callQuery: python.CallQueries,
-			refQuery:  python.RefQueries,
 		},
 	},
 	{

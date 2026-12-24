@@ -11,6 +11,7 @@ import (
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/Utahjezz/mimir/pkg/indexer/languages/golang"
+	"github.com/Utahjezz/mimir/pkg/indexer/languages/python"
 )
 
 // isUserDefinedComponent reports whether name looks like a user-defined JSX
@@ -152,6 +153,9 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 			continue
 		}
 
+		if entry.language == python.Language {
+			node, symType = pyDefinition(node, symType)
+		}
 		startLine := int((*node).StartPosition().Row) + 1
 		endLine := int((*node).EndPosition().Row) + 1
 
@@ -189,7 +193,7 @@ func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
 // entries so that functions passed as values are recorded as "used" in the
 // refs table and do not appear as dead code.
 //
-// Languages that do not have a registered call query (e.g. Python, JS) return
+// Languages that do not have a registered call query return
 // an empty slice without error — callers need not special-case them.
 func ExtractCalls(lang string, code []byte) ([]CallSite, error) {
 	refs, err := extractRefs(lang, code)
@@ -199,8 +203,8 @@ func ExtractCalls(lang string, code []byte) ([]CallSite, error) {
 // fileRefs is what a file refers to, with what it declares for others to use.
 type fileRefs struct {
 	calls   []CallSite
-	facts   []TypeFact // Go, JavaScript and TypeScript only
-	exports []JSExport // JavaScript and TypeScript only
+	facts   []TypeFact // Go, JavaScript, TypeScript and Python only
+	exports []JSExport // JavaScript, TypeScript and Python only
 }
 
 func extractRefs(lang string, code []byte) (fileRefs, error) {
@@ -230,6 +234,12 @@ func extractRefs(lang string, code []byte) (fileRefs, error) {
 			calls = append(calls, site.CallSite)
 		}
 		return fileRefs{calls: append(calls, scope.valueRefs()...), facts: scope.facts, exports: scope.exports}, nil
+	case "python":
+		file := newPyFile(tree, code)
+		for _, site := range sites {
+			calls = append(calls, file.targets(site)...)
+		}
+		return fileRefs{calls: append(calls, file.valueRefs()...), facts: file.facts, exports: file.exports}, nil
 	default:
 		for _, site := range sites {
 			calls = append(calls, site.CallSite)
