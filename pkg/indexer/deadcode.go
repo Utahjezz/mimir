@@ -188,7 +188,7 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 			}
 		}
 	}
-	return used, nil
+	return used, r.markImplementations(used)
 }
 
 func eachTarget(db *sql.DB, query string, do func(RefRow) error) error {
@@ -214,8 +214,8 @@ func eachTarget(db *sql.DB, query string, do func(RefRow) error) error {
 func interfaceMethods(db *sql.DB) (map[string]bool, error) {
 	rows, err := db.Query(`
 		SELECT DISTINCT substr(f.name, 1, length(f.name) - 2) AS method
-		FROM go_facts f
-		WHERE f.parent != '' AND f.name LIKE '%()' AND NOT EXISTS (
+		FROM type_facts f
+		WHERE f.file_path LIKE '%.go' AND f.parent != '' AND f.name LIKE '%()' AND NOT EXISTS (
 			SELECT 1 FROM symbols s
 			WHERE s.file_path = f.file_path AND s.parent = f.parent
 			  AND s.name = substr(f.name, 1, length(f.name) - 2))`)

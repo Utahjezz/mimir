@@ -26,6 +26,10 @@ type jsBinding struct {
 	// For jsImported: what is imported from which module. The name "*" is the
 	// module itself, as in import * as x.
 	module, name string
+
+	node  *tree_sitter.Node // the name in the declaration
+	typed bool              // typ is set, see bindingType
+	typ   goType
 }
 
 type jsScope struct {
@@ -39,6 +43,19 @@ type jsScope struct {
 	locals     []JSExport      // exports whose Local is a name in scope
 	params     map[uint]string // offset of m in import("x").then((m) => ...) → x
 	bound      map[uint]bool   // offsets of the import() calls bound to a name
+
+	types        map[string][]jsBinding // interfaces, aliases and type parameters
+	typeDecls    []*tree_sitter.Node    // classes, interfaces and aliases
+	classes      []*tree_sitter.Node    // around the current node
+	assigned     []jsAssignment
+	defaultValue *tree_sitter.Node // export default <expression>
+	facts        []TypeFact
+}
+
+// jsAssignment is this.name = value in a class.
+type jsAssignment struct {
+	class, name string
+	value       *tree_sitter.Node
 }
 
 func newJSScope(tree *tree_sitter.Tree, code []byte) *jsScope {
@@ -49,6 +66,7 @@ func newJSScope(tree *tree_sitter.Tree, code []byte) *jsScope {
 		ownMethods: make(map[string]bool),
 		params:     make(map[uint]string),
 		bound:      make(map[uint]bool),
+		types:      make(map[string][]jsBinding),
 	}
 	cursor := tree.Walk()
 	defer cursor.Close()
@@ -60,6 +78,13 @@ func newJSScope(tree *tree_sitter.Tree, code []byte) *jsScope {
 		}
 		s.exports = append(s.exports, e)
 	}
+	for i := range s.bindings["super"] {
+		if b := &s.bindings["super"][i]; b.node != nil {
+			b.typ = s.superclass(b.node)
+			b.typ.Path = strings.TrimSuffix(b.typ.Path, "@") + "!" // never an override
+		}
+	}
+	s.addFacts()
 	return s
 }
 
@@ -75,7 +100,8 @@ func (s *jsScope) valueRefs() []CallSite {
 		case "method_value":
 			// x.f is most likely a data property, unless x is a module or the
 			// file has a method f.
-			if (v.Target.Pkg == "" || v.Target.Pkg == jsGlobal) && !s.ownMethods[v.CalleeName] {
+			unlikely := v.Target.Pkg == "" || v.Target.Pkg == jsGlobal || v.Target.Path != "" && s.isRead(v.operand)
+			if unlikely && !s.ownMethods[v.CalleeName] {
 				continue
 			}
 		case "value":
@@ -88,12 +114,29 @@ func (s *jsScope) valueRefs() []CallSite {
 	return refs
 }
 
+// isRead reports whether a property of object is only used to get at one of its
+// own, as in object.x.y, which makes it data. Not so for object.f.bind(x).
+func (s *jsScope) isRead(object *tree_sitter.Node) bool {
+	outer := object.Parent().Parent()
+	if outer == nil || outer.Kind() != "member_expression" {
+		return false
+	}
+	switch s.fieldText(outer, "property") {
+	case "bind", "call", "apply":
+		return false
+	}
+	return true
+}
+
 // lookup returns the innermost declaration of name around a byte offset.
-func (s *jsScope) lookup(name string, at uint) *jsBinding {
+func (s *jsScope) lookup(name string, at uint) *jsBinding { return innermost(s.bindings[name], at) }
+
+func innermost(bindings []jsBinding, at uint) *jsBinding {
 	var inner *jsBinding
-	for i, b := range s.bindings[name] {
+	for i := range bindings {
+		b := &bindings[i]
 		if b.scope[0] <= at && at < max(b.scope[1], 1) && (inner == nil || b.scope[1]-b.scope[0] < inner.scope[1]-inner.scope[0]) {
-			inner = &s.bindings[name][i]
+			inner = b
 		}
 	}
 	return inner
@@ -103,18 +146,7 @@ func (s *jsScope) lookup(name string, at uint) *jsBinding {
 // is known.
 func (s *jsScope) target(site rawSite) CallTarget {
 	if site.operand != nil {
-		if site.operand.Kind() != "identifier" {
-			return CallTarget{}
-		}
-		name := site.operand.Utf8Text(s.code)
-		b := s.lookup(name, site.operand.StartByte())
-		switch {
-		case b != nil && b.kind == jsImported && b.name == "*":
-			return CallTarget{Pkg: b.module}
-		case b == nil && s.isModule && name != "window" && name != "globalThis" && name != "global" && name != "self":
-			return CallTarget{Pkg: jsGlobal} // JSON.parse
-		}
-		return CallTarget{}
+		return s.memberTarget(site.operand)
 	}
 
 	b := s.lookup(site.CalleeName, site.at)
@@ -142,13 +174,13 @@ func jsImportTarget(module, name, callee string) CallTarget {
 
 func (s *jsScope) bind(n *tree_sitter.Node, scope [2]uint, kind jsBindingKind) {
 	name := n.Utf8Text(s.code)
-	s.bindings[name] = append(s.bindings[name], jsBinding{scope: scope, kind: kind})
+	s.bindings[name] = append(s.bindings[name], jsBinding{scope: scope, kind: kind, node: n})
 }
 
 func (s *jsScope) bindImport(n *tree_sitter.Node, scope [2]uint, module, name string) {
 	s.isModule = true
 	local := n.Utf8Text(s.code)
-	s.bindings[local] = append(s.bindings[local], jsBinding{scope, jsImported, module, name})
+	s.bindings[local] = append(s.bindings[local], jsBinding{scope: scope, kind: jsImported, module: module, name: name})
 }
 
 // visit walks the node at the cursor. field is its field name in parent, and
@@ -209,6 +241,13 @@ func (s *jsScope) visit(cursor *tree_sitter.TreeCursor, parent *tree_sitter.Node
 		if name := n.ChildByFieldName("name"); name != nil {
 			s.bind(name, scope, jsDeclared)
 		}
+	case "interface_declaration", "type_alias_declaration":
+		s.typeDecls = append(s.typeDecls, n)
+		s.bindType(n.ChildByFieldName("name"), scope, jsDeclared)
+	case "type_parameter":
+		if owner := parent.Parent(); owner != nil {
+			s.bindType(n.ChildByFieldName("name"), byteRange(owner), jsVariable)
+		}
 	case "function_expression", "class":
 		if name := n.ChildByFieldName("name"); name != nil {
 			s.bind(name, byteRange(n), jsDeclared)
@@ -216,16 +255,29 @@ func (s *jsScope) visit(cursor *tree_sitter.TreeCursor, parent *tree_sitter.Node
 	case "method_definition":
 		s.ownMethods[s.fieldText(n, "name")] = true
 		scope = byteRange(n)
+		s.bindThis(n, parentKind)
 	case "public_field_definition", "field_definition":
+		s.bindThis(n, parentKind)
 		if s.isFunction(n.ChildByFieldName("value")) {
 			s.ownMethods[s.fieldText(n, "name")+s.fieldText(n, "property")] = true
 		}
 	case "assignment_expression":
 		s.commonJSExport(n)
+		s.assignProperty(n)
 	case "member_expression":
 		s.memberValue(n, parentKind, field)
 	case "call_expression":
 		s.dynamicImport(n)
+	}
+	switch kind {
+	case "class_declaration", "abstract_class_declaration":
+		s.typeDecls = append(s.typeDecls, n)
+		fallthrough
+	case "class":
+		s.classes = append(s.classes, n)
+		defer func() { s.classes = s.classes[:len(s.classes)-1] }()
+	case "function_declaration", "generator_function_declaration", "function_expression", "generator_function":
+		s.bindThis(n, "")
 	}
 	switch kind {
 	case "statement_block", "function_declaration", "generator_function_declaration", "function_expression",
@@ -245,6 +297,40 @@ func (s *jsScope) visit(cursor *tree_sitter.TreeCursor, parent *tree_sitter.Node
 		}
 	}
 	cursor.GotoParent()
+}
+
+func (s *jsScope) bindType(name *tree_sitter.Node, scope [2]uint, kind jsBindingKind) {
+	if name != nil {
+		text := name.Utf8Text(s.code)
+		s.types[text] = append(s.types[text], jsBinding{scope: scope, kind: kind, node: name})
+	}
+}
+
+// bindThis says what this and super are in a function or a class member.
+func (s *jsScope) bindThis(n *tree_sitter.Node, parentKind string) {
+	this, super := jsBinding{scope: byteRange(n)}, jsBinding{scope: byteRange(n)}
+	if parentKind == "class_body" {
+		super.node = s.classes[len(s.classes)-1]
+		if name := s.fieldText(super.node, "name"); name != "" {
+			this.typ = goType{CallTarget: CallTarget{Pkg: jsSelf, Type: name}}
+			if !hasChild(n, "static") {
+				this.typ.Path = "@"
+			}
+		}
+	}
+	s.bindings["this"] = append(s.bindings["this"], this)
+	s.bindings["super"] = append(s.bindings["super"], super)
+}
+
+// assignProperty handles this.x = ..., which may be the only sign of a property.
+func (s *jsScope) assignProperty(n *tree_sitter.Node) {
+	left := n.ChildByFieldName("left")
+	if left == nil || left.Kind() != "member_expression" || left.ChildByFieldName("object").Kind() != "this" {
+		return
+	}
+	if b := s.lookup("this", left.StartByte()); b != nil && b.typ.Path == "@" {
+		s.assigned = append(s.assigned, jsAssignment{b.typ.Type, s.fieldText(left, "property"), n.ChildByFieldName("right")})
+	}
 }
 
 func (s *jsScope) identifier(n, parent *tree_sitter.Node, parentKind, field string, scope [2]uint, declares bool) {
@@ -368,6 +454,9 @@ func (s *jsScope) exportValue(name string, value *tree_sitter.Node, own string) 
 	if value != nil && value.Kind() == "identifier" {
 		s.locals = append(s.locals, JSExport{Name: name, Local: value.Utf8Text(s.code)})
 		return
+	}
+	if own == "" && name == "default" {
+		own, s.defaultValue = "default", value
 	}
 	s.exports = append(s.exports, JSExport{Name: name, Local: own})
 }

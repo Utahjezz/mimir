@@ -3,11 +3,13 @@ package indexer
 // resolve.go — decides which definitions a call site can refer to.
 //
 // Go, JavaScript and TypeScript call sites carry a target derived from syntax
-// alone when the file is indexed (see goScope and jsScope). Matching targets to definitions happens at query
-// time, so re-indexing one file never invalidates another file's references.
+// alone when the file is indexed (see goScope and jsScope). Matching targets to
+// definitions happens at query time, so re-indexing one file never invalidates
+// another file's references.
 // Other languages have no targets: their references match by name.
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -30,12 +32,14 @@ import (
 //	either   "=T"   a field of T, unless T has a method with that name
 //
 // If Path is set, the call is on the value it leads to from there, such as
-// ".New().client" or ".items[]"; "()1" is the second result of a call. GoFacts
+// ".New().client" or ".items[]"; "()1" is the second result of a call. TypeFacts
 // say which types that goes through.
 //
 // In JavaScript and TypeScript, Pkg is a module, as in jsStoredModule, and Type
 // the name it exports the callee as, if different from the callee's own. A
-// module "<global>" means the callee is not declared in the repository.
+// module "<global>" means the callee is not declared in the repository. For a
+// member of a value, Path leads from that export to the value, as described in
+// js_types.go, and ends with a dot.
 //
 // ExtractCalls does not know the file's path, so it reports the file's own
 // package as "."; WriteFile expands it to "./dir".
@@ -61,8 +65,9 @@ type Resolver struct {
 	packages map[string]string   // directory → import path
 	facts    map[factKey][]goFactRow
 	members  map[factKey][]goType
-	js       *jsModules // loaded when first needed
-	err      error      // first failure to read facts
+	js       *jsModules              // loaded when first needed
+	jsSubs   map[jsSymbol][]jsSymbol // class → classes extending it, likewise
+	err      error                   // first failure to read facts
 }
 
 type factKey struct{ pkg, parent, name string }
@@ -198,8 +203,9 @@ func (r *Resolver) importsAnyOf(file string, defs []SymbolRow) (bool, error) {
 			return true, nil
 		}
 		for _, module := range imports {
-			symbols, known := r.js.find(module, d.Name, path.Dir(file))
-			if !known || slices.Contains(symbols, jsSymbol{filepath.ToSlash(d.FilePath), d.Name}) {
+			name := cmp.Or(d.Parent, d.Name)
+			symbols, known := r.js.find(module, name, path.Dir(file))
+			if !known || slices.Contains(symbols, jsSymbol{filepath.ToSlash(d.FilePath), name}) {
 				return true, nil
 			}
 		}
@@ -225,10 +231,25 @@ func canCall(from, to string) bool {
 
 func (r *Resolver) resolveJS(key resolverKey, all []SymbolRow) ([]SymbolRow, bool) {
 	if key.target.Pkg == jsGlobal {
+		if key.target.Type != "" { // .d.ts files can declare global types
+			types, err := r.Definitions(key.target.Type)
+			if err != nil {
+				r.err = err
+			}
+			if slices.ContainsFunc(types, func(d SymbolRow) bool { return strings.HasSuffix(d.FilePath, ".d.ts") }) {
+				return r.resolve(resolverKey{name: key.name, from: key.from}, all)
+			}
+		}
 		return nil, true
 	}
 	if r.err = r.loadJS(); r.err != nil {
 		return nil, false
+	}
+	if key.target.Path != "" {
+		if matches, exact := r.resolveJSMember(key, all); exact {
+			return matches, true
+		}
+		return r.resolve(resolverKey{name: key.name, from: key.from}, all)
 	}
 	name := key.target.Type
 	if name == "" {
@@ -361,7 +382,7 @@ func (r *Resolver) factRows(parent, name string) []goFactRow {
 		return rows
 	}
 	var facts []goFactRow
-	rows, err := r.db.Query(`SELECT file_path, types FROM go_facts WHERE name = ? AND parent = ?`, name, parent)
+	rows, err := r.db.Query(`SELECT file_path, types FROM type_facts WHERE name = ? AND parent = ?`, name, parent)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() && err == nil {

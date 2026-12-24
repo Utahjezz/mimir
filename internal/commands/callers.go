@@ -25,9 +25,9 @@ var callersCmd = &cobra.Command{
 	Long: `Query the index for <root> and list every recorded call site that invokes
 <symbol>. Results include the caller file, enclosing function, and line number.
 
-<symbol> can be qualified, as in Type.Method. Go calls are resolved through
-imports and types, JavaScript and TypeScript calls through imports. Calls that
-cannot be resolved, such as those through interfaces or on JavaScript objects, are
+<symbol> can be qualified, as in Type.Method. Go, JavaScript and
+TypeScript calls are resolved through imports and types. Calls that cannot be
+resolved, such as those through interfaces or on values of unknown type, are
 matched by name and marked [name-only]. If several files define <symbol>, --file
 picks the definition in one of them. When
 <symbol> is one of several with that name, name-only matches in files that do not

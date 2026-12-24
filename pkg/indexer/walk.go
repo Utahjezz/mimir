@@ -318,7 +318,7 @@ func processJob(
 			Symbols:   symbols,
 			Calls:     refs.calls,
 			Imports:   imports,
-			GoFacts:   refs.facts,
+			TypeFacts: refs.facts,
 			JSExports: refs.exports,
 		},
 		wasAdded: stored.Hash == "",

@@ -23,9 +23,9 @@ var deadCmd = &cobra.Command{
 callers in the refs table. Use --unexported to limit results to unexported
 symbols and reduce false positives from public APIs.
 
-NOTE: Go calls are resolved through imports and types, JavaScript and TypeScript
-ones through imports. Calls that cannot be resolved, such as those through
-interfaces or on JavaScript objects, and all calls in other languages, keep every
+NOTE: Go, JavaScript and TypeScript calls are resolved through imports and types.
+Calls that cannot be resolved, such as those through interfaces or on values of
+unknown type, and all calls in other languages, keep every
 symbol with that name "live", so common names (e.g. Open, Close, Error) may be
 missing from the results. Use --unexported and --file to narrow scope and reduce
 noise.`,

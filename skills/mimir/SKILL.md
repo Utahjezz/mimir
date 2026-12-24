@@ -68,7 +68,7 @@ mimir tree <path> --depth 3           # Directory structure with symbol counts
 | **Prefix search** | `mimir search <root> --like "process"` | SQL LIKE prefix match |
 | **What does this file import?** | `mimir imports <root> --file <path>` | Lists import statements for one indexed source file |
 | **Who imports this module/package?** | `mimir imports <root> --module <path>` | Great for module boundary checks and rename impact |
-| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works for Go, `--file <path>` picks one of several definitions; verify `[name-only]` rows |
+| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works, `--file <path>` picks one of several definitions; verify `[name-only]` rows |
 | **What does this function call?** | `mimir refs <root> --caller <name>` | Outbound references |
 | **Simulate refactor impact** | `mimir impact simulate <root> --symbol <name> --change <descriptor>` | Returns risk + planning signals before editing |
 | **Most-called symbols (hotspots)** | `mimir refs <root> --hotspot` | Great for finding load-bearing code |
@@ -185,7 +185,7 @@ For the concrete step-by-step flow, use `references/workspaces.md` → **Link Di
 ## Important Caveats
 
 1. **Always index first** — all query commands need an existing index (except `symbols` and `symbol` in file mode)
-2. **Dead-code is precise only for resolved Go calls** — other calls match by name, so false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
+2. **Dead-code is precise only for resolved Go, JavaScript and TypeScript calls** — other calls match by name, so false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
 3. **Framework entry points show as "dead"** — route handlers, decorators, fixtures are called by frameworks, not directly in code. These are expected false positives
 4. **Imports are path-oriented** — use `imports` for module/package dependency questions, not `search`
 
@@ -196,7 +196,7 @@ For the concrete step-by-step flow, use `references/workspaces.md` → **Link Di
 | Querying before indexing | Always run `mimir index <path>` first; `mimir symbols <file>` is the only command that works without an index |
 | Using `--name` for approximate matches | `--name` is exact. Use `--fuzzy` for partial/camelCase matches |
 | Using `search` when the task is really about imports | Use `mimir imports --file` or `--module` for dependency/module questions |
-| Treating dead-code results as definitive | `mimir dead` uses name-only matching — common names (`Open`, `Close`, `Error`) produce false negatives. Always review results manually |
+| Treating dead-code results as definitive | `mimir dead` matches calls it cannot resolve by name — common names (`Open`, `Close`, `Error`) produce false negatives. Always review results manually |
 | Forgetting `--unexported` on dead-code runs | Without it, every exported symbol shows as "dead" even if called by external packages |
 | Skipping link declaration after workspace exploration | Cross-repo relationships found this session are gone next session if not declared with `mimir workspace link` |
 

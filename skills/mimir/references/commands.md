@@ -237,7 +237,7 @@ mimir callers <root> <symbol> [--file <path>] [--depth N] [--all] [--no-refresh]
 
 `<symbol>` can be qualified: `Type.Method`. Go calls are resolved through imports and the types of variables, struct fields and function results. Calls that cannot be resolved (interface methods, types from outside the index) are matched by name and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
 
-JavaScript and TypeScript calls are resolved through imports: relative paths, `tsconfig.json` aliases, packages of the same repository, re-exports, default and renamed imports. Method calls (`obj.save()`) are matched by name only, as are all calls in other languages.
+JavaScript and TypeScript calls are resolved through imports: relative paths, `tsconfig.json` aliases, packages of the same repository, re-exports, default and renamed imports. Method calls (`this.repo.save()`) are resolved through declared types, `new`, class fields, constructor parameters, inheritance and function results. A call on a base class also counts for the subclasses that override the method. Calls on interfaces and on values whose type is not known are matched by name only, as are all calls in other languages.
 
 If several files define `<symbol>`, use `--file <path>` to pick one. Name-only matches in files that do not import the chosen definition are then counted on stderr but not listed; add `--all` to list them.
 
@@ -266,7 +266,7 @@ Simulate the counterfactual impact of changing a symbol and receive:
 - explainability (`reason_codes`, `evidence`)
 - planning signals (`recommended_strategy`, checks, execution order)
 
-Only callers are followed, since they are what a change to the symbol can break. Workspace links are followed from destination to source, so repositories that use the symbol are included. Go calls are resolved; a call that can only be matched by name, when the name has several definitions (`Run`, `Get`), is not followed, and a warning says where. Such direct callers are listed with `AMBIGUOUS_SYMBOL_NAME` and a confidence of at most 0.5. Use `--symbol Type.Method` to pick one method.
+Only callers are followed, since they are what a change to the symbol can break. Workspace links are followed from destination to source, so repositories that use the symbol are included. Go, JavaScript and TypeScript calls are resolved; a call that can only be matched by name, when the name has several definitions (`Run`, `Get`), is not followed, and a warning says where. Such direct callers are listed with `AMBIGUOUS_SYMBOL_NAME` and a confidence of at most 0.5. Use `--symbol Type.Method` to pick one method.
 
 ```bash
 mimir impact simulate <root> --symbol <name> --change <descriptor>
@@ -323,7 +323,7 @@ mimir dead <root> [--type <type>] [--file <path>] [--unexported] [--no-refresh] 
 | `--file <str>` | Filter by file path substring |
 | `--unexported` | Only unexported symbols (reduces false positives from public APIs) |
 
-**Warning:** Go calls and JavaScript/TypeScript imports are resolved, but Go calls through interfaces or on types from outside the index, JavaScript/TypeScript method calls, and all calls in other languages match by name only. Methods that a Go interface in the index requires are never reported. In JavaScript and TypeScript, functions that only a framework calls (Next.js pages, NestJS endpoints) are reported: check for those before deleting anything. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
+**Warning:** Go, JavaScript and TypeScript calls are resolved, but calls through interfaces or on types that are not known, and all calls in other languages, match by name only. Methods that an interface in the index requires are never reported: any type that has them in Go, classes that declare `implements` in TypeScript. In JavaScript and TypeScript, functions that only a framework calls (Next.js pages, NestJS endpoints) are reported: check for those before deleting anything. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
 
 ## Symbol Types
 
