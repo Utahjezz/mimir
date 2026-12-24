@@ -10,13 +10,13 @@ package indexer
 //   - Exported symbols (capitalised first letter, or any name in non-Go languages)
 //     may be called from outside the indexed codebase; use --unexported to limit
 //     results to unexported names only and reduce false positives.
-//   - Only call sites extracted by ExtractCalls (currently Go only) are considered;
+//   - Only references extracted by ExtractCalls are considered;
 //     languages without call extraction will report all their symbols as dead.
 //   - Functions invoked by the Go runtime (main, init) and the testing framework
 //     (Test*, Benchmark*, Example*, Fuzz*) are excluded automatically because they
 //     are never called as ordinary call sites in source code.
 //   - Functions passed as values (e.g. RunE: runCmd in cobra commands) are tracked
-//     via RefQueries and correctly excluded from dead code results.
+//     (RefQueries, or jsValueRefs for JS/TS) and correctly excluded from dead code results.
 
 import (
 	"database/sql"

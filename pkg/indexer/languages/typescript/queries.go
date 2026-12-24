@@ -51,24 +51,6 @@ const ImportQueries = `
     (string_fragment) @path)) @import
 `
 
-// RefQueries captures identifiers used as values (not called directly) in:
-//   - object/array literal properties: { handler: myFn }
-//   - variable declarators: const f = myFn  /  let f = myFn  /  var f = myFn
-//   - assignment expressions: f = myFn
-//
-// Combined with CallQueries in ExtractCalls so functions passed as values
-// are recorded as "used" and do not appear as dead code.
-const RefQueries = `
-(pair
-  value: (identifier) @ref)
-
-(variable_declarator
-  value: (identifier) @ref)
-
-(assignment_expression
-  right: (identifier) @ref)
-`
-
 // Queries contains tree-sitter query patterns for TypeScript symbol extraction.
 // Covers all JS patterns plus TypeScript-specific constructs:
 // interfaces, type aliases, enums (regular and const), namespaces,
@@ -120,4 +102,17 @@ const Queries = `
 
 (internal_module
   name: (identifier) @name) @namespace
+
+(variable_declarator
+  name: (identifier) @name
+  value: (call_expression
+    function: [
+      (identifier) @_wrapper
+      (member_expression property: (property_identifier) @_wrapper)
+    ])
+  (#match? @_wrapper "^(memo|forwardRef|useCallback)$")) @function
+
+(public_field_definition
+  name: (property_identifier) @name
+  value: [(arrow_function) (function_expression)]) @method
 `

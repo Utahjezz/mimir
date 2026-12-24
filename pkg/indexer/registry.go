@@ -106,7 +106,6 @@ var registeredCallLanguages = []struct {
 		callDefinition: callDefinition{
 			language:  javascript.Language,
 			callQuery: javascript.JSXCallQueries,
-			refQuery:  javascript.RefQueries,
 		},
 	},
 	{
@@ -114,7 +113,6 @@ var registeredCallLanguages = []struct {
 		callDefinition: callDefinition{
 			language:  typescript.Language,
 			callQuery: typescript.CallQueries,
-			refQuery:  typescript.RefQueries,
 		},
 	},
 	{
@@ -122,7 +120,6 @@ var registeredCallLanguages = []struct {
 		callDefinition: callDefinition{
 			language:  typescript.TSXLanguage,
 			callQuery: typescript.TSXCallQueries,
-			refQuery:  typescript.RefQueries,
 		},
 	},
 	{
