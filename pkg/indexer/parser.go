@@ -109,10 +109,7 @@ var captureToSymbolType = map[string]SymbolType{
 // The compiled query is shared across goroutines; each call creates its own
 // cursor so concurrent use is safe.
 func runQuery(entry langEntry, code []byte) ([]SymbolInfo, error) {
-	parser := tree_sitter.NewParser()
-	parser.SetLanguage(entry.language)
-
-	tree := parser.Parse(code, nil)
+	tree := parseCode(entry.language, code)
 	defer tree.Close()
 
 	query := entry.compiledQuery // pre-compiled at startup; do NOT close here
@@ -212,10 +209,7 @@ func extractRefs(lang string, code []byte) (fileRefs, error) {
 		return fileRefs{}, nil
 	}
 
-	parser := tree_sitter.NewParser()
-	parser.SetLanguage(def.language)
-
-	tree := parser.Parse(code, nil)
+	tree := parseCode(def.language, code)
 	defer tree.Close()
 
 	sites, err := runCallQuery(def.compiledCallQuery, tree, code)
@@ -290,10 +284,7 @@ func ExtractImports(lang string, code []byte) ([]ImportSite, error) {
 		return nil, nil
 	}
 
-	parser := tree_sitter.NewParser()
-	parser.SetLanguage(def.language)
-
-	tree := parser.Parse(code, nil)
+	tree := parseCode(def.language, code)
 	defer tree.Close()
 
 	return runImportQuery(def.compiledImportQuery, tree, code)
