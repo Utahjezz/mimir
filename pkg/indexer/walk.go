@@ -98,6 +98,7 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 	// visited tracks relative paths seen during this walk so we can
 	// detect deletions. Sent back via channel once the walk completes.
 	visited := make(chan map[string]bool, 1)
+	goModules := make(map[string]string) // read only after receiving from visited
 
 	var walkErr error
 	go func() {
@@ -117,6 +118,12 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 				return nil
 			}
 			if ignored[rel] {
+				return nil
+			}
+			if d.Name() == "go.mod" {
+				if module := goModulePath(path); module != "" {
+					goModules[filepath.ToSlash(filepath.Dir(rel))] = module
+				}
 				return nil
 			}
 			if _, supported := muncher.langs[filepath.Ext(path)]; !supported {
@@ -180,6 +187,10 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 		return stats, fmt.Errorf("cannot prune deleted files: %w", err)
 	}
 	stats.Removed = len(deleted)
+
+	if err := writeGoModules(db, goModules); err != nil {
+		return stats, err
+	}
 
 	// Stamp the index with the time this run completed so that ShouldRefresh
 	// can cheaply decide whether a re-walk is needed on the next query.

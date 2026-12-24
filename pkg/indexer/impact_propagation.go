@@ -3,6 +3,7 @@ package indexer
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -60,6 +61,7 @@ type impactContext struct {
 	primaryRepoID string
 	dbByRepo      map[string]*sql.DB
 	repoRoots     map[string]string
+	resolvers     map[string]*Resolver
 	symbolCache   map[string][]SymbolRow
 	stoppedAt     []string // ambiguous names whose callers were not followed
 	warnings      []string
@@ -68,9 +70,9 @@ type impactContext struct {
 // PropagateImpact traverses callers and optional cross-repo links from the
 // requested symbol and returns deterministic impact entries.
 //
-// Call sites are matched by name, so a name with several definitions cannot
-// be attributed to one of them. Traversal does not continue past such a name;
-// a warning reports where it stopped.
+// Call sites that can only be matched by name, when that name has several
+// definitions, may belong to another symbol. They are listed for the requested
+// symbol but not followed, and left out further away; warnings report both.
 func PropagateImpact(root string, input ImpactSimulationInput, opts ImpactPropagationOptions) (ImpactPropagationResult, error) {
 	if strings.TrimSpace(root) == "" {
 		return ImpactPropagationResult{}, fmt.Errorf("PropagateImpact: root must not be empty")
@@ -113,8 +115,25 @@ func newImpactContext(root string, primaryDB *sql.DB, opts ImpactPropagationOpti
 			primaryRepoID: primaryDB,
 		},
 		repoRoots:   repoRoots,
+		resolvers:   map[string]*Resolver{},
 		symbolCache: map[string][]SymbolRow{},
 	}
+}
+
+func (c *impactContext) resolver(repoID string) (*Resolver, error) {
+	if r, ok := c.resolvers[repoID]; ok {
+		return r, nil
+	}
+	db, err := c.dbForRepo(repoID)
+	if err != nil {
+		return nil, err
+	}
+	r, err := NewResolver(db)
+	if err != nil {
+		return nil, err
+	}
+	c.resolvers[repoID] = r
+	return r, nil
 }
 
 func (c *impactContext) close() {
@@ -136,7 +155,10 @@ func (c *impactContext) resolveStartSymbol(symbol string) (ImpactSymbolRef, erro
 		return ImpactSymbolRef{}, fmt.Errorf("PropagateImpact: symbol %q not found in root repository", symbol)
 	}
 	r := rows[0]
-	return ImpactSymbolRef{Symbol: r.Name, File: r.FilePath, Repo: c.primaryRepoID, Line: r.StartLine}, nil
+	if len(rows) > 1 {
+		c.addWarning("%q matches %d symbols: analysing %s in %s. Use Type.Method to pick a method", symbol, len(rows), qualifiedName(r), r.FilePath)
+	}
+	return ImpactSymbolRef{Symbol: r.Name, Parent: r.Parent, File: r.FilePath, Repo: c.primaryRepoID, Line: r.StartLine}, nil
 }
 
 func (c *impactContext) dbForRepo(repoID string) (*sql.DB, error) {
@@ -173,21 +195,6 @@ func (c *impactContext) searchSymbolRows(repoID, symbol string) ([]SymbolRow, er
 	return rows, nil
 }
 
-// countDefinitions returns how many functions and methods are named symbol.
-func (c *impactContext) countDefinitions(repoID, symbol string) (int, error) {
-	rows, err := c.searchSymbolRows(repoID, symbol)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, r := range rows {
-		if r.Type == Function || r.Type == Method {
-			n++
-		}
-	}
-	return n, nil
-}
-
 func (c *impactContext) resolveTargetRefs(repoID, symbol, fileHint string, line int) ([]ImpactSymbolRef, error) {
 	rows, err := c.searchSymbolRows(repoID, symbol)
 	if err != nil {
@@ -204,8 +211,12 @@ func (c *impactContext) resolveTargetRefs(repoID, symbol, fileHint string, line 
 
 	refs := make([]ImpactSymbolRef, 0, len(rows))
 	for _, r := range rows {
+		if fileHint != "" && r.FilePath != fileHint {
+			continue
+		}
 		refs = append(refs, ImpactSymbolRef{
 			Symbol: r.Name,
+			Parent: r.Parent,
 			File:   r.FilePath,
 			Repo:   repoID,
 			Line:   r.StartLine,
@@ -221,7 +232,7 @@ func propagateFromStart(c *impactContext, input ImpactSimulationInput, opts Impa
 	}
 
 	queue := []impactQueueNode{{ref: start, distance: 0, path: nil}}
-	visited := map[string]int{visitedKey(start.Repo, start.Symbol): 0}
+	visited := map[string]int{impactKey(start): 0}
 	impactByKey := map[string]*ImpactItem{}
 	directCallers := map[string]struct{}{}
 	indirectCallers := map[string]struct{}{}
@@ -254,7 +265,7 @@ func propagateFromStart(c *impactContext, input ImpactSimulationInput, opts Impa
 			if !exp.traversable {
 				continue
 			}
-			nextVisitKey := visitedKey(exp.target.Repo, exp.target.Symbol)
+			nextVisitKey := impactKey(exp.target)
 			prevDistance, seen := visited[nextVisitKey]
 			if seen && prevDistance <= nextDistance {
 				continue
@@ -265,8 +276,10 @@ func propagateFromStart(c *impactContext, input ImpactSimulationInput, opts Impa
 	}
 
 	if n := len(c.stoppedAt); n > 0 {
-		sort.Strings(c.stoppedAt)
-		c.addWarning("callers of %d reached symbols were not followed because their names have several definitions: %s",
+		slices.Sort(c.stoppedAt)
+		c.stoppedAt = slices.Compact(c.stoppedAt)
+		n = len(c.stoppedAt)
+		c.addWarning("some callers of %d reached symbols were left out, as they could only be matched by name and the names have several definitions: %s",
 			n, strings.Join(c.stoppedAt[:min(n, 5)], ", ")+strings.Repeat(", ...", min(max(n-5, 0), 1)))
 	}
 
@@ -319,32 +332,42 @@ func collectExpansions(c *impactContext, node impactQueueNode, opts ImpactPropag
 }
 
 func collectCallerExpansions(c *impactContext, node impactQueueNode) ([]impactExpansion, error) {
-	db, err := c.dbForRepo(node.ref.Repo)
+	r, err := c.resolver(node.ref.Repo)
 	if err != nil {
 		c.addWarning("caller expansion skipped for repo %s: %v", node.ref.Repo, err)
 		return nil, nil
 	}
-	rows, err := FindCallers(db, node.ref.Symbol)
+	definitions, err := r.Definitions(node.ref.Symbol)
+	if err != nil {
+		return nil, fmt.Errorf("collect callers for %s/%s: %w", node.ref.Repo, node.ref.Symbol, err)
+	}
+	var targets []SymbolRow
+	callable := 0
+	for _, d := range definitions {
+		if d.FilePath == node.ref.File && d.Parent == node.ref.Parent {
+			targets = append(targets, d)
+		}
+		if d.Type == Function || d.Type == Method {
+			callable++
+		}
+	}
+	rows, err := r.callersOf(node.ref.Symbol, targets)
 	if err != nil {
 		return nil, fmt.Errorf("collect callers for %s/%s: %w", node.ref.Repo, node.ref.Symbol, err)
 	}
 
-	definitions, err := c.countDefinitions(node.ref.Repo, node.ref.Symbol)
-	if err != nil {
-		return nil, err
-	}
-	ambiguous := definitions > 1
-	if ambiguous && len(rows) > 0 {
-		if node.distance > 0 {
-			c.stoppedAt = append(c.stoppedAt, node.ref.Symbol)
-			return nil, nil
-		}
-		c.addWarning("%q has %d definitions and callers are matched by name only: direct callers may belong to another definition, and indirect callers are not followed",
-			node.ref.Symbol, definitions)
-	}
-
 	expansions := make([]impactExpansion, 0, len(rows))
+	unattributed := 0
 	for _, row := range rows {
+		// A name-only match is as good as resolved if nothing else has the name.
+		ambiguous := row.NameOnly && callable > 1
+		if ambiguous {
+			unattributed++
+			if node.distance > 0 || row.Unlikely {
+				continue
+			}
+		}
+
 		targetSymbol := row.CallerName
 		traversable := !ambiguous
 		if targetSymbol == "" {
@@ -352,36 +375,45 @@ func collectCallerExpansions(c *impactContext, node impactQueueNode) ([]impactEx
 			traversable = false
 		}
 
-		target := ImpactSymbolRef{Symbol: targetSymbol, File: row.CallerFile, Repo: node.ref.Repo, Line: row.Line}
+		target := ImpactSymbolRef{Symbol: targetSymbol, Parent: row.callerParent, File: row.CallerFile, Repo: node.ref.Repo, Line: row.Line}
 		reason := ImpactReasonIndirectCallChainPropagation
 		if node.distance == 0 {
 			reason = ImpactReasonDirectCallerSignatureMismatch
 		}
 
-		edge := ImpactEvidence{
-			Type: ImpactEdgeCall,
-			From: node.ref,
-			To:   target,
-			Meta: map[string]any{
-				"relation": "upstream_caller",
-				"line":     row.Line,
-			},
-		}
-
 		expansions = append(expansions, impactExpansion{
-			target:      target,
-			reason:      reason,
-			breakType:   ImpactBreakCompileError,
-			edge:        edge,
+			target:    target,
+			reason:    reason,
+			breakType: ImpactBreakCompileError,
+			edge: ImpactEvidence{
+				Type: ImpactEdgeCall,
+				From: node.ref,
+				To:   target,
+				Meta: map[string]any{
+					"relation": "upstream_caller",
+					"line":     row.Line,
+				},
+			},
 			traversable: traversable,
 			callerHop:   true,
 			ambiguous:   ambiguous,
 		})
 	}
 
+	if unattributed > 0 {
+		if node.distance > 0 {
+			c.stoppedAt = append(c.stoppedAt, node.ref.Symbol)
+		} else {
+			c.addWarning("%d of %d possible direct call sites were matched by name only, and %q has %d definitions: only those in files that use its package are listed, with low confidence, and their callers are not followed",
+				unattributed, len(rows), node.ref.Symbol, callable)
+		}
+	}
 	return expansions, nil
 }
 
+// collectWorkspaceExpansions follows workspace links from their destination
+// back to their source: a link records that the source uses the destination, so
+// the source is what a change to the destination can break.
 func collectWorkspaceExpansions(c *impactContext, node impactQueueNode, opts ImpactPropagationOptions) ([]impactExpansion, error) {
 	links := append([]ImpactWorkspaceLink(nil), opts.WorkspaceLinks...)
 	sort.Slice(links, func(i, j int) bool {
@@ -402,11 +434,13 @@ func collectWorkspaceExpansions(c *impactContext, node impactQueueNode, opts Imp
 
 	expansions := make([]impactExpansion, 0)
 	for _, link := range links {
-		if link.SrcRepoID != node.ref.Repo || link.SrcSymbol != node.ref.Symbol {
+		if link.DstRepoID != node.ref.Repo ||
+			link.DstFile != "" && link.DstFile != node.ref.File ||
+			link.DstSymbol != node.ref.Symbol && link.DstSymbol != node.ref.Parent+"."+node.ref.Symbol {
 			continue
 		}
 
-		targets, err := c.resolveTargetRefs(link.DstRepoID, link.DstSymbol, link.DstFile, 0)
+		targets, err := c.resolveTargetRefs(link.SrcRepoID, link.SrcSymbol, link.SrcFile, 0)
 		if err != nil {
 			c.addWarning("workspace link %d skipped: %v", link.ID, err)
 			continue
@@ -562,12 +596,15 @@ func buildImpactScope(impacts []ImpactItem, direct, indirect, cross map[string]s
 	}
 }
 
-func visitedKey(repoID, symbol string) string {
-	return repoID + "|" + symbol
+func qualifiedName(s SymbolRow) string {
+	if s.Parent == "" {
+		return s.Name
+	}
+	return s.Parent + "." + s.Name
 }
 
 func impactKey(ref ImpactSymbolRef) string {
-	return ref.Repo + "|" + ref.File + "|" + ref.Symbol
+	return ref.Repo + "|" + ref.File + "|" + ref.Parent + "|" + ref.Symbol
 }
 
 func edgeKey(edge ImpactEvidence) string {

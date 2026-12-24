@@ -17,13 +17,16 @@ const CallQueries = `
 
 (call_expression
   function: (selector_expression
+    operand: (_) @operand
     field: (field_identifier) @callee)) @call
 
 (type_conversion_expression
   type: (generic_type
     type: [
       (type_identifier) @callee
-      (qualified_type name: (type_identifier) @callee)
+      (qualified_type
+        package: (package_identifier) @operand
+        name: (type_identifier) @callee)
     ])) @call
 `
 
@@ -126,7 +129,8 @@ const ImportQueries = `
 // These are combined with CallQueries in ExtractCalls so that such functions
 // are recorded as "used". The same positions mostly hold plain variables, so
 // runRefQuery drops a @value that is @local to the enclosing declaration, and
-// a selector @method_value that does not name an @own_method of the file.
+// a selector @method_value that does not name an @own_method of the file. The
+// @operand and @type captures let goScope work out what a call refers to.
 const RefQueries = `
 (keyed_element (literal_element) (literal_element (identifier) @value))
 (literal_value (literal_element (identifier) @value))
@@ -136,23 +140,29 @@ const RefQueries = `
 (argument_list (identifier) @value)
 (return_statement (expression_list (identifier) @value))
 
-(keyed_element (literal_element) (literal_element (selector_expression field: (field_identifier) @method_value)))
-(literal_value (literal_element (selector_expression field: (field_identifier) @method_value)))
-(var_spec value: (expression_list (selector_expression field: (field_identifier) @method_value)))
-(short_var_declaration right: (expression_list (selector_expression field: (field_identifier) @method_value)))
-(assignment_statement right: (expression_list (selector_expression field: (field_identifier) @method_value)))
-(argument_list (selector_expression field: (field_identifier) @method_value))
-(return_statement (expression_list (selector_expression field: (field_identifier) @method_value)))
+(keyed_element (literal_element) (literal_element (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
+(literal_value (literal_element (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
+(var_spec value: (expression_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
+(short_var_declaration right: (expression_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
+(assignment_statement right: (expression_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
+(argument_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value))
+(return_statement (expression_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
 
 (method_declaration name: (field_identifier) @own_method)
 
-(parameter_declaration name: (identifier) @local)
+(parameter_declaration name: (identifier) @local type: (_) @type)
 (variadic_parameter_declaration name: (identifier) @local)
 (short_var_declaration left: (expression_list (identifier) @local))
+(short_var_declaration
+  left: (expression_list . (identifier) @local .)
+  right: (expression_list . [
+    (composite_literal type: (_) @type)
+    (unary_expression operand: (composite_literal type: (_) @type))
+  ] .))
 (range_clause left: (expression_list (identifier) @local))
 (receive_statement left: (expression_list (identifier) @local))
 (type_switch_statement alias: (expression_list (identifier) @local))
-(block (var_declaration (var_spec name: (identifier) @local)))
-(block (var_declaration (var_spec_list (var_spec name: (identifier) @local))))
+(block (var_declaration (var_spec name: (identifier) @local type: (_)? @type)))
+(block (var_declaration (var_spec_list (var_spec name: (identifier) @local type: (_)? @type))))
 (block (const_declaration (const_spec name: (identifier) @local)))
 `

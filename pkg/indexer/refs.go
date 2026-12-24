@@ -15,6 +15,9 @@ type RefRow struct {
 	CallerName string `json:"caller_name"`
 	CalleeName string `json:"callee_name"`
 	Line       int    `json:"line"`
+
+	CallerParent string     `json:"-"` // type enclosing the caller, if it is a method
+	Target       CallTarget `json:"-"` // see Resolver
 }
 
 // RefQuery holds optional filter fields for SearchRefs.
@@ -23,6 +26,10 @@ type RefQuery struct {
 	CallerFile string // filter by the file that contains the call
 	CallerName string // filter by the enclosing symbol name
 	CalleeName string // filter by the name of the called function/method
+
+	// withFields includes x.f values that are most likely field accesses. Only
+	// a Resolver can tell the few that are methods.
+	withFields bool
 }
 
 // SearchRefs queries the refs table using the filters in q.
@@ -46,7 +53,11 @@ func SearchRefs(db *sql.DB, q RefQuery) ([]RefRow, error) {
 		args = append(args, q.CalleeName)
 	}
 
-	query := `SELECT id, caller_file, caller_name, callee_name, line FROM refs`
+	if !q.withFields {
+		conds = append(conds, "target_type NOT LIKE '"+maybeField+"%'")
+	}
+
+	query := `SELECT id, caller_file, caller_name, callee_name, line, caller_parent, target_pkg, target_type FROM refs`
 	if len(conds) > 0 {
 		query += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -61,7 +72,8 @@ func SearchRefs(db *sql.DB, q RefQuery) ([]RefRow, error) {
 	results := make([]RefRow, 0)
 	for rows.Next() {
 		var r RefRow
-		if err := rows.Scan(&r.ID, &r.CallerFile, &r.CallerName, &r.CalleeName, &r.Line); err != nil {
+		if err := rows.Scan(&r.ID, &r.CallerFile, &r.CallerName, &r.CalleeName, &r.Line,
+			&r.CallerParent, &r.Target.Pkg, &r.Target.Type); err != nil {
 			return nil, fmt.Errorf("SearchRefs scan: %w", err)
 		}
 		results = append(results, r)
@@ -77,15 +89,16 @@ type HotspotEntry struct {
 }
 
 // HotspotSymbols returns the top-limit most-called symbols ranked by inbound
-// call count. The file path is resolved via a LEFT JOIN on the symbols table;
+// call count. The file path is the first one defining a symbol with that name;
 // it will be empty for callees not present in the index (external/stdlib calls).
 func HotspotSymbols(db *sql.DB, limit int) ([]HotspotEntry, error) {
 	const query = `
-		SELECT r.callee_name, COUNT(*) AS call_count, COALESCE(MIN(s.file_path), '') AS file_path
+		SELECT r.callee_name, COUNT(*) AS call_count,
+		       COALESCE((SELECT MIN(s.file_path) FROM symbols s WHERE s.name = r.callee_name), '')
 		FROM refs r
-		LEFT JOIN symbols s ON s.name = r.callee_name
+		WHERE r.target_type NOT LIKE '=%'
 		GROUP BY r.callee_name
-		ORDER BY call_count DESC
+		ORDER BY call_count DESC, r.callee_name
 		LIMIT ?`
 
 	rows, err := db.Query(query, limit)

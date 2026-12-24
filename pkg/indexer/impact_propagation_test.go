@@ -158,10 +158,17 @@ func TestPropagateImpact_CrossRepoWorkspaceLink(t *testing.T) {
 		WorkspaceLinks: []ImpactWorkspaceLink{
 			{
 				ID:        1,
+				SrcRepoID: secondaryRepoID,
+				SrcSymbol: "remoteHandler",
+				DstRepoID: RepoID(primaryRoot),
+				DstSymbol: "runImpact",
+			},
+			{
+				ID:        2,
 				SrcRepoID: RepoID(primaryRoot),
 				SrcSymbol: "runImpact",
 				DstRepoID: secondaryRepoID,
-				DstSymbol: "remoteHandler",
+				DstSymbol: "notAffected",
 			},
 		},
 	})
@@ -169,6 +176,9 @@ func TestPropagateImpact_CrossRepoWorkspaceLink(t *testing.T) {
 		t.Fatalf("PropagateImpact: %v", err)
 	}
 
+	if hasImpactSymbol(result.Impacts, "notAffected") {
+		t.Fatalf("a symbol the changed one depends on must not be affected")
+	}
 	if !hasImpactSymbol(result.Impacts, "remoteHandler") {
 		t.Fatalf("expected cross-repo impact for remoteHandler")
 	}

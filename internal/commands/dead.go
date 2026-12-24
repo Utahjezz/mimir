@@ -23,12 +23,10 @@ var deadCmd = &cobra.Command{
 callers in the refs table. Use --unexported to limit results to unexported
 symbols and reduce false positives from public APIs.
 
-NOTE: Dead-code detection uses name-only JOIN matching — a symbol is considered
-"live" if any ref row has a callee_name equal to its name, regardless of package
-or file. This means common names shared with standard-library functions (e.g.
-Open, Close, Error, Read, Write, String) may be incorrectly excluded from
-results, producing false negatives. Use --unexported and --file to narrow scope
-and reduce noise.`,
+NOTE: Go calls are resolved through imports, receivers and declared types. Calls
+that cannot be resolved, and all calls in other languages, keep every symbol with
+that name "live", so common names (e.g. Open, Close, Error) may be missing from
+the results. Use --unexported and --file to narrow scope and reduce noise.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runDead,
 }
@@ -77,7 +75,7 @@ func runDead(cmd *cobra.Command, args []string) error {
 	}
 
 	if !deadJSON {
-		fmt.Fprintln(cmd.ErrOrStderr(), "warning: dead-code uses name-only matching — symbols whose names collide with"+
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: calls that could not be resolved are matched by name only — symbols whose names collide with"+
 			" common stdlib names (e.g. Open, Close, Error, Read, Write, String) may be missing from results (false negatives)."+
 			" Use --unexported and --file to reduce noise.")
 	}

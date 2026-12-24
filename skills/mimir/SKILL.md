@@ -68,7 +68,7 @@ mimir tree <path> --depth 3           # Directory structure with symbol counts
 | **Prefix search** | `mimir search <root> --like "process"` | SQL LIKE prefix match |
 | **What does this file import?** | `mimir imports <root> --file <path>` | Lists import statements for one indexed source file |
 | **Who imports this module/package?** | `mimir imports <root> --module <path>` | Great for module boundary checks and rename impact |
-| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N` |
+| **Who calls this function?** | `mimir callers <root> <symbol>` | Default 2 levels deep. Use `--depth N`. `Type.Method` works for Go; verify `[name-only]` rows |
 | **What does this function call?** | `mimir refs <root> --caller <name>` | Outbound references |
 | **Simulate refactor impact** | `mimir impact simulate <root> --symbol <name> --change <descriptor>` | Returns risk + planning signals before editing |
 | **Most-called symbols (hotspots)** | `mimir refs <root> --hotspot` | Great for finding load-bearing code |
@@ -185,7 +185,7 @@ For the concrete step-by-step flow, use `references/workspaces.md` → **Link Di
 ## Important Caveats
 
 1. **Always index first** — all query commands need an existing index (except `symbols` and `symbol` in file mode)
-2. **Dead-code uses name-only matching** — false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
+2. **Dead-code is precise only for resolved Go calls** — other calls match by name, so false negatives possible for common names like `Open`, `Close`, `Error`. Use `--unexported` to reduce noise
 3. **Framework entry points show as "dead"** — route handlers, decorators, fixtures are called by frameworks, not directly in code. These are expected false positives
 4. **Imports are path-oriented** — use `imports` for module/package dependency questions, not `search`
 

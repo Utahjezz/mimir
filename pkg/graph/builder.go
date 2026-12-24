@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"database/sql"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -32,7 +31,11 @@ func BuildGraph(opts BuildOptions) (*Graph, error) {
 		return nil, fmt.Errorf("build graph: resolve root: %w", err)
 	}
 
-	builder := newPackageBuilder(absRoot, opts.IndexDB)
+	resolver, err := indexer.NewResolver(opts.IndexDB)
+	if err != nil {
+		return nil, fmt.Errorf("build graph: %w", err)
+	}
+	builder := newPackageBuilder(absRoot, resolver)
 	for _, ref := range opts.Refs {
 		if err := builder.addRef(ref); err != nil {
 			return nil, fmt.Errorf("build graph: %w", err)
@@ -44,10 +47,15 @@ func BuildGraph(opts BuildOptions) (*Graph, error) {
 
 type packageBuilder struct {
 	root        string
-	db          *sql.DB
+	resolver    *indexer.Resolver
 	nodes       map[string]*Node
 	edges       map[edgeKey]*edgeAccumulator
-	calleeCache map[string]calleeResolution
+	calleeCache map[indexer.RefRow]calleeResolution // keyed by what determines the callee
+}
+
+type calleeResolution struct {
+	pkg string
+	ok  bool
 }
 
 type edgeKey struct {
@@ -60,18 +68,13 @@ type edgeAccumulator struct {
 	functionSet map[string]struct{}
 }
 
-type calleeResolution struct {
-	pkg string
-	ok  bool
-}
-
-func newPackageBuilder(root string, db *sql.DB) *packageBuilder {
+func newPackageBuilder(root string, resolver *indexer.Resolver) *packageBuilder {
 	return &packageBuilder{
 		root:        root,
-		db:          db,
+		resolver:    resolver,
 		nodes:       make(map[string]*Node),
 		edges:       make(map[edgeKey]*edgeAccumulator),
-		calleeCache: make(map[string]calleeResolution),
+		calleeCache: make(map[indexer.RefRow]calleeResolution),
 	}
 }
 
@@ -81,7 +84,7 @@ func (b *packageBuilder) addRef(ref indexer.RefRow) error {
 		return fmt.Errorf("resolve caller package for %q: %w", ref.CallerFile, err)
 	}
 
-	calleePackage, ok, err := b.resolveCalleePackage(ref.CalleeName)
+	calleePackage, ok, err := b.resolveCalleePackage(ref)
 	if err != nil {
 		return fmt.Errorf("resolve callee package for %q: %w", ref.CalleeName, err)
 	}
@@ -107,15 +110,17 @@ func (b *packageBuilder) addRef(ref indexer.RefRow) error {
 	return nil
 }
 
-func (b *packageBuilder) resolveCalleePackage(calleeName string) (string, bool, error) {
-	if calleeName == "" {
+// resolveCalleePackage returns the package ref calls into. ok is false when
+// the callee is outside the index or could be in several packages.
+func (b *packageBuilder) resolveCalleePackage(ref indexer.RefRow) (pkg string, ok bool, err error) {
+	if ref.CalleeName == "" {
 		return "", false, nil
 	}
-	if cached, ok := b.calleeCache[calleeName]; ok {
+	key := indexer.RefRow{CalleeName: ref.CalleeName, Target: ref.Target, CallerFile: path.Ext(ref.CallerFile)}
+	if cached, ok := b.calleeCache[key]; ok {
 		return cached.pkg, cached.ok, nil
 	}
-
-	rows, err := indexer.SearchSymbols(b.db, indexer.SearchQuery{Name: calleeName})
+	rows, _, err := b.resolver.Candidates(ref)
 	if err != nil {
 		return "", false, err
 	}
@@ -133,8 +138,8 @@ func (b *packageBuilder) resolveCalleePackage(calleeName string) (string, bool, 
 		packages[pkg] = struct{}{}
 	}
 
-	pkg, ok := uniquePackage(packages)
-	b.calleeCache[calleeName] = calleeResolution{pkg: pkg, ok: ok}
+	pkg, ok = uniquePackage(packages)
+	b.calleeCache[key] = calleeResolution{pkg: pkg, ok: ok}
 	return pkg, ok, nil
 }
 

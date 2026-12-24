@@ -4,6 +4,7 @@ package indexer
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,9 @@ func other() { use(local) }
 	}
 	lines := map[string][]int{}
 	for _, s := range sites {
+		if strings.HasPrefix(s.Target.Type, maybeField) {
+			continue // c.field: kept internally, not reported as a reference
+		}
 		lines[s.CalleeName] = append(lines[s.CalleeName], s.Line)
 	}
 	for _, name := range []string{"one", "two", "three", "four", "asArg", "asField", "asElement", "asResult", "syncOne", "syncTwo"} {
@@ -72,5 +76,22 @@ func TestSearchSymbols_FuzzyPunctuation(t *testing.T) {
 	}
 	if got, err := SearchSymbols(db, SearchQuery{FuzzyName: "-"}); err != nil || len(got) != 0 {
 		t.Errorf("punctuation only: got %v, %v; want no results", got, err)
+	}
+}
+
+func TestHotspotSymbols_CountsEachCallOnce(t *testing.T) {
+	root := makeDir(t, map[string]string{
+		"a.go": "package a\ntype A struct{}\ntype B struct{}\nfunc (A) Run() {}\nfunc (B) Run() {}\n",
+		"b.go": "package a\nfunc f(a A, b B) { a.Run(); b.Run(); g() }\nfunc g() {}\n",
+	})
+	db := openWalkDB(t, root)
+	mustRun(t, root, db)
+	got, err := HotspotSymbols(db, 10)
+	if err != nil {
+		t.Fatalf("HotspotSymbols: %v", err)
+	}
+	want := []HotspotEntry{{"Run", 2, "a.go"}, {"g", 1, "b.go"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
