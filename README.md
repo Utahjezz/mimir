@@ -533,19 +533,13 @@ pkg/workspace/          ← workspace library: store, config, repository, index
 
 ## Claude Code Skill
 
-Mimir ships with a [Claude Code](https://claude.com/claude-code) skill so that Claude can use mimir to explore any codebase. To add it to one project, run this in the project and choose Skill, Project, Claude Code:
+Mimir ships with a [Claude Code](https://claude.com/claude-code) skill so that Claude can use mimir to explore any codebase. After installing the binary, run:
 
 ```bash
 mimir setup
 ```
 
-To add it to every project, run this from a clone of this repository:
-
-```bash
-bash skills/install.sh
-```
-
-This copies the skill to `~/.claude/skills/mimir/`, making `/mimir` available in every Claude Code session — no Vercel Marketplace required.
+Choose Skill, then Global to make `/mimir` available in every Claude Code and OpenCode session, or Project to add it to the current project only. Run it again after updating mimir to get the new version of the skill.
 
 ### What the skill provides
 
