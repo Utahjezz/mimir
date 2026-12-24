@@ -143,7 +143,7 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 		r.defs[d.Name] = append(r.defs[d.Name], d)
 	}
 
-	rows, err := db.Query(`SELECT DISTINCT callee_name, target_pkg, target_type FROM refs`)
+	rows, err := db.Query(`SELECT DISTINCT callee_name, target_pkg, target_type, target_path FROM refs`)
 	if err != nil {
 		return nil, fmt.Errorf("usedDefinitions query: %w", err)
 	}
@@ -152,7 +152,7 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 	used := make(map[symbolID]bool)
 	for rows.Next() {
 		var ref RefRow
-		if err := rows.Scan(&ref.CalleeName, &ref.Target.Pkg, &ref.Target.Type); err != nil {
+		if err := rows.Scan(&ref.CalleeName, &ref.Target.Pkg, &ref.Target.Type, &ref.Target.Path); err != nil {
 			return nil, fmt.Errorf("usedDefinitions scan: %w", err)
 		}
 		if _, defined := r.defs[ref.CalleeName]; !defined {
@@ -173,7 +173,48 @@ func usedDefinitions(db *sql.DB) (map[symbolID]bool, error) {
 			}
 		}
 	}
-	return used, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("usedDefinitions rows: %w", err)
+	}
+
+	// A method that an interface asks for has to exist, even if never called.
+	required, err := interfaceMethods(db)
+	if err != nil {
+		return nil, err
+	}
+	for name := range required {
+		for _, d := range r.defs[name] {
+			if d.Parent != "" && isGoFile(d.FilePath) {
+				used[d.id()] = true
+			}
+		}
+	}
+	return used, nil
+}
+
+// interfaceMethods returns the names of the methods in indexed Go interfaces:
+// the ones with a fact but no definition.
+func interfaceMethods(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query(`
+		SELECT DISTINCT substr(f.name, 1, length(f.name) - 2) AS method
+		FROM go_facts f
+		WHERE f.parent != '' AND f.name LIKE '%()' AND NOT EXISTS (
+			SELECT 1 FROM symbols s
+			WHERE s.file_path = f.file_path AND s.parent = f.parent
+			  AND s.name = substr(f.name, 1, length(f.name) - 2))`)
+	if err != nil {
+		return nil, fmt.Errorf("interfaceMethods query: %w", err)
+	}
+	defer rows.Close()
+	names := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("interfaceMethods scan: %w", err)
+		}
+		names[name] = true
+	}
+	return names, rows.Err()
 }
 
 // CountDeadCandidates returns the total number of symbols that would be

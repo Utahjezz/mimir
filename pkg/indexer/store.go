@@ -99,12 +99,23 @@ CREATE TABLE IF NOT EXISTS refs (
     line        INTEGER NOT NULL,
     caller_parent TEXT  NOT NULL DEFAULT '',
     target_pkg  TEXT    NOT NULL DEFAULT '',
-    target_type TEXT    NOT NULL DEFAULT ''
+    target_type TEXT    NOT NULL DEFAULT '',
+    target_path TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_refs_caller_file ON refs(caller_file);
 CREATE INDEX IF NOT EXISTS idx_refs_caller_name ON refs(caller_name);
-CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name, target_pkg, target_type);
+CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name, target_pkg, target_type, target_path);
+
+CREATE TABLE IF NOT EXISTS go_facts (
+    file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+    parent    TEXT NOT NULL,
+    name      TEXT NOT NULL,
+    types     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_go_facts_file ON go_facts(file_path);
+CREATE INDEX IF NOT EXISTS idx_go_facts_name ON go_facts(name, parent);
 
 CREATE TABLE IF NOT EXISTS go_modules (
     dir  TEXT PRIMARY KEY,
@@ -256,6 +267,7 @@ func upgradeIndex(db *sql.DB, absRoot string) error {
 		DROP TABLE IF EXISTS symbols;
 		DROP TABLE IF EXISTS refs;
 		DROP TABLE IF EXISTS imports;
+		DROP TABLE IF EXISTS go_facts;
 		DROP TABLE IF EXISTS go_modules;
 		DROP TABLE IF EXISTS files;
 		DELETE FROM meta WHERE key = 'last_indexed_at';` + schema); err != nil {
@@ -358,8 +370,8 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 	// Batch-insert call-site refs (if any).
 	if len(entry.Calls) > 0 {
 		refStmt, err := tx.Prepare(
-			`INSERT INTO refs (caller_file, caller_name, caller_parent, callee_name, line, target_pkg, target_type)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO refs (caller_file, caller_name, caller_parent, callee_name, line, target_pkg, target_type, target_path)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		if err != nil {
 			return fmt.Errorf("WriteFile prepare refs: %w", err)
@@ -371,8 +383,22 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 			if c.Target.Pkg == "." {
 				c.Target.Pkg = "./" + path.Dir(filepath.ToSlash(rel))
 			}
-			if _, err := refStmt.Exec(rel, caller.Name, caller.Parent, c.CalleeName, c.Line, c.Target.Pkg, c.Target.Type); err != nil {
+			if _, err := refStmt.Exec(rel, caller.Name, caller.Parent, c.CalleeName, c.Line, c.Target.Pkg, c.Target.Type, c.Target.Path); err != nil {
 				return fmt.Errorf("WriteFile insert ref callee=%q line=%d: %w", c.CalleeName, c.Line, err)
+			}
+		}
+	}
+
+	if len(entry.GoFacts) > 0 {
+		factStmt, err := tx.Prepare(`INSERT INTO go_facts (file_path, parent, name, types) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("WriteFile prepare go_facts: %w", err)
+		}
+		defer factStmt.Close()
+
+		for _, f := range entry.GoFacts {
+			if _, err := factStmt.Exec(rel, f.Parent, f.Name, f.Types); err != nil {
+				return fmt.Errorf("WriteFile insert go_fact %s.%s: %w", f.Parent, f.Name, err)
 			}
 		}
 	}

@@ -71,21 +71,19 @@ func TestFindCallers_ResolvesGoCalls(t *testing.T) {
 	}{
 		{
 			symbol:   "Server.Run",
-			exact:    []string{"importedType", "viaLiteral", "viaParam", "viaReceiver", "viaVar"},
-			nameOnly: []string{"shadowed", "viaInterface", "viaResult"},
+			exact:    []string{"importedType", "shadowed", "viaLiteral", "viaParam", "viaReceiver", "viaResult", "viaVar"},
+			nameOnly: []string{"viaInterface"},
 			unlikely: []string{"unrelated"},
 		},
 		{
 			// Calls through an interface may reach any implementation.
 			symbol:   "Job.Run",
-			nameOnly: []string{"shadowed"},
-			unlikely: []string{"unrelated", "viaInterface", "viaResult"},
+			unlikely: []string{"unrelated", "viaInterface"},
 		},
 		{symbol: "Server.handler", exact: []string{"methodValue"}},
 		{
-			symbol:   "New",
-			exact:    []string{"aliased", "imported", "packageValue", "samePackage", "viaResult"},
-			nameOnly: []string{"shadowed"},
+			symbol: "New",
+			exact:  []string{"aliased", "imported", "packageValue", "samePackage", "shadowed", "viaResult"},
 		},
 	} {
 		rows, err := FindCallers(db, tc.symbol)

@@ -24,8 +24,8 @@ var callersCmd = &cobra.Command{
 <symbol>. Results include the caller file, enclosing function, and line number.
 
 <symbol> can be qualified, as in Type.Method. Go calls are resolved through
-imports, receivers and declared types; calls that cannot be resolved are matched
-by name and marked [name-only], as they may refer to another definition. When
+imports and types. Calls that cannot be resolved, such as those through
+interfaces, are matched by name and marked [name-only]. When
 <symbol> is one of several with that name, name-only matches in files that do not
 import its package are only counted; --all lists them.
 

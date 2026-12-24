@@ -235,7 +235,7 @@ List every call site that invokes a symbol. Use `--depth` for recursive tracing.
 mimir callers <root> <symbol> [--depth N] [--no-refresh] [--json]
 ```
 
-`<symbol>` can be qualified: `Type.Method`. Go calls are resolved through imports, receivers and declared types. Calls that cannot be resolved (interfaces, struct fields, function results) are matched by name and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
+`<symbol>` can be qualified: `Type.Method`. Go calls are resolved through imports and the types of variables, struct fields and function results. Calls that cannot be resolved (interface methods, types from outside the index) are matched by name and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
 
 For a qualified symbol, name-only matches in files that do not import its package are counted on stderr but not listed. Add `--all` to list them. Other languages are matched by name only.
 
@@ -319,7 +319,7 @@ mimir dead <root> [--type <type>] [--file <path>] [--unexported] [--no-refresh] 
 | `--file <str>` | Filter by file path substring |
 | `--unexported` | Only unexported symbols (reduces false positives from public APIs) |
 
-**Warning:** Go calls are resolved, but calls through interfaces, struct fields or function results, and all calls in other languages, match by name only. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
+**Warning:** Go calls are resolved, but calls through interfaces or on types from outside the index, and all calls in other languages, match by name only. Methods that an indexed interface requires are never reported. Symbols with common names (`Open`, `Close`, `Error`, `Read`, `Write`, `String`) may be incorrectly excluded.
 
 ## Symbol Types
 

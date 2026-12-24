@@ -128,9 +128,8 @@ const ImportQueries = `
 //
 // These are combined with CallQueries in ExtractCalls so that such functions
 // are recorded as "used". The same positions mostly hold plain variables, so
-// runRefQuery drops a @value that is @local to the enclosing declaration, and
-// a selector @method_value that does not name an @own_method of the file. The
-// @operand and @type captures let goScope work out what a call refers to.
+// ExtractCalls drops a @value that names a local variable, and a selector
+// @method_value that is most likely a field. @operand is x in x.f.
 const RefQueries = `
 (keyed_element (literal_element) (literal_element (identifier) @value))
 (literal_value (literal_element (identifier) @value))
@@ -149,20 +148,22 @@ const RefQueries = `
 (return_statement (expression_list (selector_expression operand: (_) @operand field: (field_identifier) @method_value)))
 
 (method_declaration name: (field_identifier) @own_method)
+`
 
-(parameter_declaration name: (identifier) @local type: (_) @type)
-(variadic_parameter_declaration name: (identifier) @local)
-(short_var_declaration left: (expression_list (identifier) @local))
-(short_var_declaration
-  left: (expression_list . (identifier) @local .)
-  right: (expression_list . [
-    (composite_literal type: (_) @type)
-    (unary_expression operand: (composite_literal type: (_) @type))
-  ] .))
-(range_clause left: (expression_list (identifier) @local))
-(receive_statement left: (expression_list (identifier) @local))
-(type_switch_statement alias: (expression_list (identifier) @local))
-(block (var_declaration (var_spec name: (identifier) @local type: (_)? @type)))
-(block (var_declaration (var_spec_list (var_spec name: (identifier) @local type: (_)? @type))))
-(block (const_declaration (const_spec name: (identifier) @local)))
+// ScopeQueries captures the declarations that goScope needs in order to work
+// out the types of expressions.
+const ScopeQueries = `
+[
+  (function_declaration)
+  (method_declaration)
+  (func_literal)
+  (short_var_declaration)
+  (receive_statement)
+  (range_clause)
+  (type_switch_statement)
+  (var_spec)
+  (const_spec)
+  (type_spec)
+  (type_alias)
+] @scope
 `
