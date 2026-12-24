@@ -67,6 +67,7 @@ type Resolver struct {
 	members  map[factKey][]goType
 	js       *jsModules              // loaded when first needed
 	jsSubs   map[jsSymbol][]jsSymbol // class → classes extending it, likewise
+	renamed  map[string][]string     // names that JavaScript modules exported a symbol as, see restore
 	err      error                   // first failure to read facts
 }
 
@@ -124,6 +125,46 @@ func (r *Resolver) Definitions(name string) ([]SymbolRow, error) {
 	}
 	r.defs[name] = defs
 	return defs, nil
+}
+
+// restore makes r resolve calls as if the definitions in gone, which are not in
+// the index, were still there. exports says what JavaScript and TypeScript files
+// used to export. It must be called before resolving anything.
+func (r *Resolver) restore(gone map[int]SymbolRow, exports map[string][]JSExport) error {
+	for _, d := range gone {
+		defs, err := r.Definitions(d.Name)
+		if err != nil {
+			return err
+		}
+		r.defs[d.Name] = append(slices.Clip(defs), d)
+	}
+	if len(exports) == 0 {
+		return nil
+	}
+	if err := r.loadJS(); err != nil {
+		return err
+	}
+	r.renamed = make(map[string][]string)
+	for file, old := range exports {
+		if !r.js.files[file] {
+			module := strings.TrimSuffix(strings.TrimSuffix(file, path.Ext(file)), ".d")
+			if r.js.file(module) != "" || path.Base(module) == "index" && r.js.file(path.Dir(module)) != "" {
+				continue // imports lead to the file that replaced it
+			}
+			r.js.files[file] = true
+		}
+		now := r.js.exports[file]
+		for _, e := range old {
+			if slices.ContainsFunc(now, func(n JSExport) bool { return n.Name == e.Name && (e.Name != "*" || n.Source == e.Source) }) {
+				continue
+			}
+			r.js.exports[file] = append(r.js.exports[file], e)
+			if e.Name != "*" {
+				r.renamed[e.Local] = append(r.renamed[e.Local], e.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // inPackageOf reports whether file belongs to, or imports, the Go package of

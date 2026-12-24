@@ -94,6 +94,7 @@ mimir dead ./myrepo --unexported
 | `tree` | `mimir tree <root> [--files]` | Directory tree with file/symbol counts |
 | `callers` | `mimir callers <root> <symbol>` | All call sites that invoke a symbol |
 | `dead` | `mimir dead <root> [flags]` | Symbols with no recorded callers |
+| `impact` | `mimir impact [root] --diff <base> [flags]` | What the changes since a branch or commit can affect: broken calls, callers, test files |
 | `impact simulate` | `mimir impact simulate <root> --symbol <name> --change <descriptor> [flags]` | Counterfactual blast-radius, risk score, and planning signals before refactors |
 
 ### `mimir search` flags
@@ -137,6 +138,22 @@ mimir dead ./myrepo --unexported
 --file    <str>   Filter by caller file path
 --json           Output as JSON
 --no-refresh     Skip automatic re-index before querying
+```
+
+### `mimir impact` flags
+
+```
+--diff <base>       Branch, tag or commit to compare with (required)
+--max-depth <N>     Levels of callers to follow (0 = unlimited, default 3)
+--limit <N>         Lines to print in each section (0 = all, default 20)
+--json              Output everything as JSON
+--no-refresh        Skip automatic re-index before the analysis
+```
+
+Includes the commits made since the branch left `<base>` and the changes not committed yet:
+
+```bash
+mimir impact --diff main
 ```
 
 ### `mimir impact simulate` flags

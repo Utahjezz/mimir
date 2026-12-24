@@ -12,6 +12,7 @@
 - [mimir refs](#mimir-refs)
 - [mimir tree](#mimir-tree)
 - [mimir callers](#mimir-callers)
+- [mimir impact](#mimir-impact)
 - [mimir impact simulate](#mimir-impact-simulate)
 - [mimir dead](#mimir-dead)
 
@@ -255,6 +256,31 @@ pkg/indexer/walk_test.go                 <file scope>         line 41
 ```
 
 Cycles detected automatically and shown with `[cycle]`.
+
+---
+
+## `mimir impact`
+
+List what the changes of a branch can affect: the commits since it left `<base>`, plus everything not committed yet, untracked files included.
+
+```bash
+mimir impact [root] --diff <base> [--max-depth N] [--limit N] [--no-refresh] [--json]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--diff <base>` | Branch, tag or commit to compare with (required) |
+| `--max-depth N` | Levels of callers to follow. `0` = unlimited. Default: 3 |
+| `--limit N` | Lines to print in each section. `0` = all. Default: 20. JSON output is never cut |
+
+`root` defaults to the current directory. The report contains:
+- **broken calls** (`broken_callers` of each changed symbol): call sites that still use a definition that was deleted, renamed or moved to another module. Fix these first
+- **changed symbols** (`changed`): `added`, `modified`, `moved` (same code, other file) or `deleted`. A symbol that only changes position in its file is not listed, and neither is a class when only one of its methods changed. A renamed symbol is `deleted` under the old name and `added` under the new one
+- **affected callers** (`affected`): direct and indirect callers of the modified symbols, with their `depth` and the changed symbol they lead to (`via`)
+- **test files** (`test_files`) that contain changed or affected code, which are the ones to run first
+- **files changed only outside symbols** (`outside_symbols`), such as in imports or top-level statements, whose impact is not known
+
+Results that depend on a call matched by name only are listed apart and marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them. Only calls are followed: changing a type, a constant or a variable does not list the code that uses it. Workspace links to other repositories are not followed; use `mimir impact simulate` for that.
 
 ---
 

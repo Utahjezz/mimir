@@ -48,6 +48,7 @@ type impactExpansion struct {
 	traversable bool
 	callerHop   bool
 	ambiguous   bool
+	nameOnly    bool
 	crossRepo   bool
 }
 
@@ -144,6 +145,18 @@ func (c *impactContext) close() {
 
 func (c *impactContext) addWarning(format string, args ...any) {
 	c.warnings = append(c.warnings, fmt.Sprintf(format, args...))
+}
+
+// stoppedWarning says which names were too ambiguous to follow, if any.
+func (c *impactContext) stoppedWarning() string {
+	slices.Sort(c.stoppedAt)
+	c.stoppedAt = slices.Compact(c.stoppedAt)
+	n := len(c.stoppedAt)
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("some callers of %d reached symbols were left out, as they could only be matched by name and the names have several definitions: %s",
+		n, strings.Join(c.stoppedAt[:min(n, 5)], ", ")+strings.Repeat(", ...", min(max(n-5, 0), 1)))
 }
 
 func (c *impactContext) resolveStartSymbol(symbol string) (ImpactSymbolRef, error) {
@@ -275,12 +288,8 @@ func propagateFromStart(c *impactContext, input ImpactSimulationInput, opts Impa
 		}
 	}
 
-	if n := len(c.stoppedAt); n > 0 {
-		slices.Sort(c.stoppedAt)
-		c.stoppedAt = slices.Compact(c.stoppedAt)
-		n = len(c.stoppedAt)
-		c.addWarning("some callers of %d reached symbols were left out, as they could only be matched by name and the names have several definitions: %s",
-			n, strings.Join(c.stoppedAt[:min(n, 5)], ", ")+strings.Repeat(", ...", min(max(n-5, 0), 1)))
+	if w := c.stoppedWarning(); w != "" {
+		c.warnings = append(c.warnings, w)
 	}
 
 	impacts := flattenImpactMap(impactByKey)
@@ -397,6 +406,7 @@ func collectCallerExpansions(c *impactContext, node impactQueueNode) ([]impactEx
 			traversable: traversable,
 			callerHop:   true,
 			ambiguous:   ambiguous,
+			nameOnly:    row.NameOnly,
 		})
 	}
 

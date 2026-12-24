@@ -93,6 +93,11 @@ func Register(root *cobra.Command) {
 	root.AddCommand(deadCmd)
 
 	// impact + impact simulate
+	impactCmd.Flags().StringVar(&impactDiffBase, "diff", "", "Analyse the changes since this branch, tag or commit")
+	impactCmd.Flags().IntVar(&impactDiffMaxDepth, "max-depth", 3, "Levels of callers to follow (0 = unlimited)")
+	impactCmd.Flags().IntVar(&impactDiffLimit, "limit", 20, "Lines to print in each section (0 = all; --json always has all)")
+	impactCmd.Flags().BoolVar(&impactDiffJSON, "json", false, "Output results as JSON")
+	impactCmd.Flags().BoolVar(&impactDiffNoRefresh, "no-refresh", false, "Skip automatic re-index before the analysis")
 	impactSimulateCmd.Flags().StringVar(&impactSimulateSymbol, "symbol", "", "Target symbol to simulate change against (required)")
 	impactSimulateCmd.Flags().StringVar(&impactSimulateChangeRaw, "change", "", "Hypothetical change descriptor: kind[:key=value[:key=value...]]")
 	impactSimulateCmd.Flags().IntVar(&impactSimulateMaxDepth, "max-depth", 6, "Maximum graph depth to analyze (0 = unlimited)")
