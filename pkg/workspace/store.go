@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/Utahjezz/mimir/pkg/indexer"
 )
 
 const schema = `
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -54,17 +54,9 @@ func OpenWorkspace(name string) (*sql.DB, error) {
 		return nil, fmt.Errorf("cannot create workspace directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dbPath+indexer.ConnPragmas)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open index db: %w", err)
-	}
-
-	// busy_timeout must be set first so that the subsequent PRAGMA
-	// journal_mode = WAL (which acquires a write lock) retries when
-	// another process is concurrently initialising the same database.
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("cannot set busy timeout: %w", err)
 	}
 
 	// WAL mode allows concurrent readers even when a writer is active.

@@ -26,6 +26,37 @@ const CallQueries = `
     name: (identifier) @callee)) @call
 `
 
+// ImportQueries captures use and extern crate declarations in Rust:
+//   - plain:    use std::fs::File;            → path="std::fs::File"
+//   - aliased:  use std::io::Result as R;     → path="std::io::Result", alias="R"
+//   - wildcard: use super::*;                 → path="super"
+//   - grouped:  use std::io::{Read, Write};   → path="std::io" (the shared module)
+//   - crate:    extern crate serde;           → path="serde"
+const ImportQueries = `
+(use_declaration
+  argument: [(identifier) (scoped_identifier) (crate) (self) (super)] @path) @import
+
+(use_declaration
+  argument: (use_as_clause
+    path: (_) @path
+    alias: (identifier) @alias)) @import
+
+(use_declaration
+  argument: (use_wildcard
+    [(identifier) (scoped_identifier) (crate) (self) (super)] @path)) @import
+
+(use_declaration
+  argument: (scoped_use_list
+    path: (_) @path)) @import
+
+(use_declaration
+  argument: (use_list
+    [(identifier) (scoped_identifier)] @path)) @import
+
+(extern_crate_declaration
+  name: (identifier) @path) @import
+`
+
 // RefQueries captures identifiers used as values (not called directly):
 //   - let bindings: let f = my_func;
 //   - assignments: f = my_func;

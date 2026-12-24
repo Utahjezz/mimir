@@ -7,6 +7,8 @@ package golang
 // Matches:
 //   - plain function calls: foo()
 //   - method/selector calls: obj.Method() or pkg.Func()
+//   - generic calls with one argument: f[int](x), which the grammar cannot
+//     tell apart from a type conversion
 //
 // Each match yields a @callee capture whose text is the function/method name.
 const CallQueries = `
@@ -16,6 +18,13 @@ const CallQueries = `
 (call_expression
   function: (selector_expression
     field: (field_identifier) @callee)) @call
+
+(type_conversion_expression
+  type: (generic_type
+    type: [
+      (type_identifier) @callee
+      (qualified_type name: (type_identifier) @callee)
+    ])) @call
 `
 
 // Queries contains tree-sitter query patterns for Go symbol extraction.
@@ -106,26 +115,41 @@ const ImportQueries = `
     (interpreted_string_literal_content) @path)) @import
 `
 
-// RefQueries captures identifiers used as values (but not called) in:
-//   - struct/composite literal fields: RunE: runIndex
-//   - var declarations: var f = myFunc
-//   - short var declarations: f := myFunc
-//   - assignment statements: f = myFunc
+// RefQueries captures functions used as values rather than called:
+//   - composite literals: RunE: runIndex / []func(){a, b}
+//   - declarations and assignments: f := myFunc / h.sync = h.syncOne
+//   - arguments and results: register(myFunc) / return myFunc
 //
-// These are combined with CallQueries in ExtractCalls so that functions
-// passed as values (e.g. cobra RunE) are recorded as "used" and do not
-// appear as dead code.
+// These are combined with CallQueries in ExtractCalls so that such functions
+// are recorded as "used". The same positions mostly hold plain variables, so
+// runRefQuery drops a @value that is @local to the enclosing declaration, and
+// a selector @method_value that does not name an @own_method of the file.
 const RefQueries = `
-(keyed_element
-  (literal_element (identifier))
-  (literal_element (identifier) @ref))
+(keyed_element (literal_element) (literal_element (identifier) @value))
+(literal_value (literal_element (identifier) @value))
+(var_spec value: (expression_list (identifier) @value))
+(short_var_declaration right: (expression_list (identifier) @value))
+(assignment_statement right: (expression_list (identifier) @value))
+(argument_list (identifier) @value)
+(return_statement (expression_list (identifier) @value))
 
-(var_spec
-  value: (expression_list (identifier) @ref))
+(keyed_element (literal_element) (literal_element (selector_expression field: (field_identifier) @method_value)))
+(literal_value (literal_element (selector_expression field: (field_identifier) @method_value)))
+(var_spec value: (expression_list (selector_expression field: (field_identifier) @method_value)))
+(short_var_declaration right: (expression_list (selector_expression field: (field_identifier) @method_value)))
+(assignment_statement right: (expression_list (selector_expression field: (field_identifier) @method_value)))
+(argument_list (selector_expression field: (field_identifier) @method_value))
+(return_statement (expression_list (selector_expression field: (field_identifier) @method_value)))
 
-(short_var_declaration
-  right: (expression_list (identifier) @ref))
+(method_declaration name: (field_identifier) @own_method)
 
-(assignment_statement
-  right: (expression_list (identifier) @ref))
+(parameter_declaration name: (identifier) @local)
+(variadic_parameter_declaration name: (identifier) @local)
+(short_var_declaration left: (expression_list (identifier) @local))
+(range_clause left: (expression_list (identifier) @local))
+(receive_statement left: (expression_list (identifier) @local))
+(type_switch_statement alias: (expression_list (identifier) @local))
+(block (var_declaration (var_spec name: (identifier) @local)))
+(block (var_declaration (var_spec_list (var_spec name: (identifier) @local))))
+(block (const_declaration (const_spec name: (identifier) @local)))
 `

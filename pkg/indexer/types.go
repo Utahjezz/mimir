@@ -2,8 +2,9 @@ package indexer
 
 import "time"
 
-// indexVersion is bumped when the on-disk format changes in a breaking way.
-const indexVersion = 8
+// indexVersion is bumped when the on-disk format changes in a breaking way,
+// or when existing indexes hold wrong data and must be rebuilt.
+const indexVersion = 10
 
 // SchemaVersion returns the current index schema version.
 // Exposed so CLI commands can print it alongside the binary version.
@@ -31,7 +32,7 @@ type ImportSite struct {
 // Used by processJob to determine whether a file needs re-parsing.
 type FileMeta struct {
 	Hash  string // sha256 hex
-	Mtime string // RFC3339 UTC modification time at index time
+	Mtime string // RFC3339Nano UTC modification time at index time
 	Size  int64  // file size in bytes at index time
 }
 
@@ -40,7 +41,7 @@ type FileMeta struct {
 type FileEntry struct {
 	Language  string       `json:"language"`
 	SHA256    string       `json:"sha256"`
-	Mtime     string       `json:"mtime"` // RFC3339 UTC mtime recorded at index time
+	Mtime     string       `json:"mtime"` // RFC3339Nano UTC mtime recorded at index time
 	Size      int64        `json:"size"`  // file size in bytes recorded at index time
 	IndexedAt time.Time    `json:"indexed_at"`
 	Symbols   []SymbolInfo `json:"symbols"`
