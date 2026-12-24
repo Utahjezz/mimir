@@ -295,7 +295,7 @@ func (c *contextBuilder) addCallees(s *SymbolContext, def SymbolRow) error {
 // fmt.Errorf, or "" for a field or something built into Go.
 func (c *contextBuilder) externalName(ref RefRow) string {
 	t := ref.Target
-	local := t.Pkg == "" || t.Pkg == jsGlobal || strings.HasPrefix(t.Pkg, "./")
+	local := t.Pkg == "" || strings.HasPrefix(t.Pkg, "<") || strings.HasPrefix(t.Pkg, "./")
 	switch {
 	case strings.HasPrefix(t.Type, maybeField):
 		return ""
