@@ -201,16 +201,18 @@ mimir refs [root] [--caller <name>] [--callee <name>] [--file <path>]
 | `--caller <str>` | Filter by caller symbol name |
 | `--callee <str>` | Filter by callee name |
 | `--file <str>` | Filter by caller file path |
-| `--hotspot` | Top-N most-called symbols by inbound call count |
+| `--hotspot` | Top-N most-called symbols defined in the repository |
 | `--limit N` | Number of results for `--hotspot` (default 20) |
 | `--workspace <name>` | Fan out across workspace (mutually exclusive with `--hotspot`) |
 
 **Hotspot output:**
 ```
 rank   callee                                    call_count  file
-1      Errorf                                           384  (external)
-2      GetSymbols                                        69  pkg/indexer/facade.go
+1      MuncherFacade.GetSymbols                         110  pkg/indexer/facade.go
+2      newTestMuncher                                   107  pkg/indexer/helpers_test.go
 ```
+
+Calls to functions outside the repository are not listed. Go, JavaScript and TypeScript calls count only if they can be resolved, so methods mostly called through an interface rank lower than they should. In other languages, definitions that share a name are counted as one. In JSON, `parent` is the type of a method.
 
 ---
 

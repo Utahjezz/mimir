@@ -79,19 +79,32 @@ func TestSearchSymbols_FuzzyPunctuation(t *testing.T) {
 	}
 }
 
-func TestHotspotSymbols_CountsEachCallOnce(t *testing.T) {
+func TestHotspotSymbols_CountsCallsToIndexedSymbols(t *testing.T) {
 	root := makeDir(t, map[string]string{
-		"a.go": "package a\ntype A struct{}\ntype B struct{}\nfunc (A) Run() {}\nfunc (B) Run() {}\n",
-		"b.go": "package a\nfunc f(a A, b B) { a.Run(); b.Run(); g() }\nfunc g() {}\n",
+		"a.go": "package a\ntype A struct{}\ntype B struct{}\nfunc (A) Run() {}\nfunc (B) Run() {}\nfunc (A) Close() {}\n",
+		// Neither fmt.Errorf nor a call on an interface has a known target here.
+		"b.go": "package a\nimport \"fmt\"\nfunc f(a A, b B, c interface{ Close() }) {\n\ta.Run(); a.Run(); b.Run(); g(); c.Close()\n\tfmt.Errorf(\"\"); fmt.Errorf(\"\"); fmt.Errorf(\"\")\n}\nfunc g() {}\n",
+		"c.ts": "import { run as go } from \"./d\";\nimport { run } from \"dep\";\ngo(); go(); go(); run();\n",
+		"d.ts": "export function run() {}\n",
+		// Python calls match by name.
+		"e.py": "def help():\n    pass\nhelp()\nhelp()\nprint()\n",
 	})
 	db := openWalkDB(t, root)
 	mustRun(t, root, db)
-	got, err := HotspotSymbols(db, 10)
-	if err != nil {
-		t.Fatalf("HotspotSymbols: %v", err)
+	want := []HotspotEntry{
+		{CalleeName: "run", CallCount: 3, FilePath: "d.ts"},
+		{CalleeName: "Run", Parent: "A", CallCount: 2, FilePath: "a.go"},
+		{CalleeName: "help", CallCount: 2, FilePath: "e.py"},
+		{CalleeName: "Run", Parent: "B", CallCount: 1, FilePath: "a.go"},
+		{CalleeName: "g", CallCount: 1, FilePath: "b.go"},
 	}
-	want := []HotspotEntry{{"Run", 2, "a.go"}, {"g", 1, "b.go"}}
-	if !slices.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	for _, limit := range []int{10, 2} {
+		got, err := HotspotSymbols(db, limit)
+		if err != nil {
+			t.Fatalf("HotspotSymbols: %v", err)
+		}
+		if !slices.Equal(got, want[:min(limit, len(want))]) {
+			t.Errorf("limit %d: got %v, want %v", limit, got, want)
+		}
 	}
 }

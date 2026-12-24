@@ -32,7 +32,8 @@ var refsCmd = &cobra.Command{
 	Short: "Search cross-references in the index",
 	Long: `Query the refs table for [root]. Use --caller, --callee, or --file to filter.
 With no flags, all indexed call sites are returned.
-Use --hotspot to print the top-N most-called symbols ranked by inbound call count.
+Use --hotspot to print the top-N most-called symbols defined in the repository. Go,
+JavaScript and TypeScript calls count only if they can be resolved.
 When --workspace is set, [root] is ignored and the query fans out across all repos in the workspace.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runRefs,
@@ -72,7 +73,7 @@ func runRefsSingle(cmd *cobra.Command, root string) error {
 		}
 
 		if len(entries) == 0 {
-			fmt.Fprintln(cmd.OutOrStdout(), "no call refs found in index")
+			fmt.Fprintln(cmd.OutOrStdout(), "no calls to indexed symbols found")
 			return nil
 		}
 
@@ -80,11 +81,11 @@ func runRefsSingle(cmd *cobra.Command, root string) error {
 		fmt.Fprintf(w, "%-5s  %-40s  %10s  %s\n", "rank", "callee", "call_count", "file")
 		fmt.Fprintf(w, "%-5s  %-40s  %10s  %s\n", "----", "------", "----------", "----")
 		for i, e := range entries {
-			file := e.FilePath
-			if file == "" {
-				file = "(external)"
+			name := e.CalleeName
+			if e.Parent != "" {
+				name = e.Parent + "." + name
 			}
-			fmt.Fprintf(w, "%-5d  %-40s  %10d  %s\n", i+1, e.CalleeName, e.CallCount, file)
+			fmt.Fprintf(w, "%-5d  %-40s  %10d  %s\n", i+1, name, e.CallCount, e.FilePath)
 		}
 		return nil
 	}

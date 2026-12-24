@@ -57,18 +57,19 @@ const (
 // Resolver finds the definitions a reference can refer to. It caches lookups
 // and must not outlive a re-index.
 type Resolver struct {
-	db       *sql.DB
-	modules  map[string]string // directory → Go module path
-	defs     map[string][]SymbolRow
-	results  map[resolverKey]resolution
-	imports  map[string][]string // file → packages it can use directly
-	packages map[string]string   // directory → import path
-	facts    map[factKey][]goFactRow
-	members  map[factKey][]goType
-	js       *jsModules              // loaded when first needed
-	jsSubs   map[jsSymbol][]jsSymbol // class → classes extending it, likewise
-	renamed  map[string][]string     // names that JavaScript modules exported a symbol as, see restore
-	err      error                   // first failure to read facts
+	db        *sql.DB
+	modules   map[string]string // directory → Go module path
+	defs      map[string][]SymbolRow
+	loadedAll bool // defs is complete
+	results   map[resolverKey]resolution
+	imports   map[string][]string // file → packages it can use directly
+	packages  map[string]string   // directory → import path
+	facts     map[factKey][]goFactRow
+	members   map[factKey][]goType
+	js        *jsModules              // loaded when first needed
+	jsSubs    map[jsSymbol][]jsSymbol // class → classes extending it, likewise
+	renamed   map[string][]string     // names that JavaScript modules exported a symbol as, see restore
+	err       error                   // first failure to read facts
 }
 
 type factKey struct{ pkg, parent, name string }
@@ -116,7 +117,7 @@ func NewResolver(db *sql.DB) (*Resolver, error) {
 
 // Definitions returns every symbol with exactly this name.
 func (r *Resolver) Definitions(name string) ([]SymbolRow, error) {
-	if defs, ok := r.defs[name]; ok {
+	if defs, ok := r.defs[name]; ok || r.loadedAll {
 		return defs, nil
 	}
 	defs, err := searchSymbolsSQL(r.db, SearchQuery{Name: name})
@@ -125,6 +126,20 @@ func (r *Resolver) Definitions(name string) ([]SymbolRow, error) {
 	}
 	r.defs[name] = defs
 	return defs, nil
+}
+
+// loadDefinitions loads all definitions at once instead of one query per name,
+// for when most of them are needed. It must be called before anything else.
+func (r *Resolver) loadDefinitions() error {
+	all, err := searchSymbolsSQL(r.db, SearchQuery{})
+	if err != nil {
+		return err
+	}
+	for _, d := range all {
+		r.defs[d.Name] = append(r.defs[d.Name], d)
+	}
+	r.loadedAll = true
+	return nil
 }
 
 // restore makes r resolve calls as if the definitions in gone, which are not in
