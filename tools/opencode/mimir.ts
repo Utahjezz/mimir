@@ -476,6 +476,50 @@ export const callers = tool({
 })
 
 // ---------------------------------------------------------------------------
+// mimir – context
+// ---------------------------------------------------------------------------
+export const context = tool({
+  description:
+    "Show what is needed to understand a symbol in one call: its code, the methods of a type, " +
+    "its callers with the line of the call, and what it calls with signatures. " +
+    "Prefer this to separate symbol, callers and refs calls.",
+  args: {
+    root: tool.schema
+      .string()
+      .describe("Absolute or relative path to the repository root"),
+    symbol: tool.schema
+      .string()
+      .describe("Symbol name, optionally qualified as Type.Method"),
+    file: tool.schema
+      .string()
+      .optional()
+      .describe("Only the definition in this file, relative to the root"),
+    limit: tool.schema
+      .number()
+      .int()
+      .optional()
+      .describe("Entries in each list, and tens of lines of code, to show (0 = all, default 20)"),
+    json: tool.schema
+      .boolean()
+      .optional()
+      .describe("Return results as JSON"),
+    no_refresh: tool.schema
+      .boolean()
+      .optional()
+      .describe("Skip automatic re-index before querying"),
+  },
+  async execute(args, _context) {
+    const bin = mimirBin()
+    const flags: string[] = []
+    if (args.file)       flags.push("--file", args.file)
+    if (args.limit !== undefined) flags.push("--limit", String(args.limit))
+    if (args.json)       flags.push("--json")
+    if (args.no_refresh) flags.push("--no-refresh")
+    return run(Bun.$`${bin} context ${args.root} ${args.symbol} ${flags}`)
+  },
+})
+
+// ---------------------------------------------------------------------------
 // mimir – impact (diff)
 // ---------------------------------------------------------------------------
 export const impact_diff = tool({

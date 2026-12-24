@@ -93,6 +93,7 @@ mimir dead ./myrepo --unexported
 | `imports` | `mimir imports <root> [flags]` | Query import/using statements |
 | `tree` | `mimir tree <root> [--files]` | Directory tree with file/symbol counts |
 | `callers` | `mimir callers <root> <symbol>` | All call sites that invoke a symbol |
+| `context` | `mimir context <root> <symbol>` | A symbol's code, callers and callees in one call |
 | `dead` | `mimir dead <root> [flags]` | Symbols with no recorded callers |
 | `impact` | `mimir impact [root] --diff <base> [flags]` | What the changes since a branch or commit can affect: broken calls, callers, test files |
 | `impact simulate` | `mimir impact simulate <root> --symbol <name> --change <descriptor> [flags]` | Counterfactual blast-radius, risk score, and planning signals before refactors |
@@ -118,6 +119,15 @@ mimir dead ./myrepo --unexported
 --file   <str>   Filter by file path substring
 --json          Output as JSON
 --no-refresh    Skip automatic re-index before querying
+```
+
+### `mimir context` flags
+
+```
+--file   <path>  Only the definition in this file, relative to the root
+--limit  <N>     Entries in each list, and tens of lines of code, to show (0 = all, default 20)
+--json           Output as JSON
+--no-refresh     Skip automatic re-index before querying
 ```
 
 ### `mimir dead` flags

@@ -84,6 +84,13 @@ func Register(root *cobra.Command) {
 	callersCmd.Flags().StringVar(&callersFile, "file", "", "Only the definition of the symbol in this file, relative to the root")
 	root.AddCommand(callersCmd)
 
+	// context
+	contextCmd.Flags().StringVar(&contextFile, "file", "", "Only the definition of the symbol in this file, relative to the root")
+	contextCmd.Flags().IntVar(&contextLimit, "limit", 20, "Entries in each list, and tens of lines of code, to show (0 = all)")
+	contextCmd.Flags().BoolVar(&contextJSON, "json", false, "Output results as JSON")
+	contextCmd.Flags().BoolVar(&contextNoRefresh, "no-refresh", false, "Skip automatic re-index before querying")
+	root.AddCommand(contextCmd)
+
 	// dead
 	deadCmd.Flags().StringVar(&deadType, "type", "", "Restrict to symbol type (function, method, ...)")
 	deadCmd.Flags().StringVar(&deadFile, "file", "", "Filter by file path substring")

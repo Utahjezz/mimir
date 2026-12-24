@@ -12,6 +12,7 @@
 - [mimir refs](#mimir-refs)
 - [mimir tree](#mimir-tree)
 - [mimir callers](#mimir-callers)
+- [mimir context](#mimir-context)
 - [mimir impact](#mimir-impact)
 - [mimir impact simulate](#mimir-impact-simulate)
 - [mimir dead](#mimir-dead)
@@ -256,6 +257,29 @@ pkg/indexer/walk_test.go                 <file scope>         line 41
 ```
 
 Cycles detected automatically and shown with `[cycle]`.
+
+---
+
+## `mimir context`
+
+Show what is needed to understand a symbol in one call, instead of `symbol`, `callers` and `refs --caller` one after the other.
+
+```bash
+mimir context <root> <symbol> [--file <path>] [--limit N] [--no-refresh] [--json]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--file <path>` | Only the definition in this file, relative to the root |
+| `--limit N` | Entries to show in each list, and tens of lines of code: `20` shows 20 callers and 200 lines. `0` = all. Default: 20. Applies to JSON too, where `callers_total`, `callees_total`, `methods_total` and `code_lines` give the full size |
+
+`<symbol>` can be qualified: `Type.Method`. If several definitions share the name, the first three are shown and the others listed. The output has:
+- the location and the **code**
+- the **methods** of a type
+- its direct **callers**, with the line of the call: resolved calls first, tests after other code
+- the definitions it **calls**, with their signature, and the names it calls outside the index
+
+Calls are resolved as in `mimir callers`. Those matched by name only are marked `[name-only]`, or `"name_only": true` in JSON: check them before relying on them.
 
 ---
 
