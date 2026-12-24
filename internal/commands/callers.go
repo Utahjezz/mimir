@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -15,6 +16,7 @@ var (
 	callersDepth     int
 	callersNoRefresh bool
 	callersAll       bool
+	callersFile      string
 )
 
 var callersCmd = &cobra.Command{
@@ -24,8 +26,10 @@ var callersCmd = &cobra.Command{
 <symbol>. Results include the caller file, enclosing function, and line number.
 
 <symbol> can be qualified, as in Type.Method. Go calls are resolved through
-imports and types. Calls that cannot be resolved, such as those through
-interfaces, are matched by name and marked [name-only]. When
+imports and types, JavaScript and TypeScript calls through imports. Calls that
+cannot be resolved, such as those through interfaces or on JavaScript objects, are
+matched by name and marked [name-only]. If several files define <symbol>, --file
+picks the definition in one of them. When
 <symbol> is one of several with that name, name-only matches in files that do not
 import its package are only counted; --all lists them.
 
@@ -58,6 +62,11 @@ func runCallers(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	var files []string
+	if callersFile != "" {
+		files = []string{filepath.ToSlash(filepath.Clean(callersFile))}
+	}
+
 	if strings.Contains(symbol, ".") {
 		defs, err := indexer.SearchSymbols(db, indexer.SearchQuery{Name: symbol, Limit: 1})
 		if err != nil {
@@ -70,7 +79,7 @@ func runCallers(cmd *cobra.Command, args []string) error {
 
 	if callersDepth == 1 {
 		// Fast path: single level, preserve original behaviour.
-		rows, err := indexer.FindCallers(db, symbol)
+		rows, err := indexer.FindCallers(db, symbol, files...)
 		if err != nil {
 			return fmt.Errorf("callers query failed: %w", err)
 		}
@@ -106,7 +115,7 @@ func runCallers(cmd *cobra.Command, args []string) error {
 	}
 
 	// Recursive path.
-	nodes, err := indexer.FindCallersRecursive(db, symbol, callersDepth)
+	nodes, err := indexer.FindCallersRecursive(db, symbol, callersDepth, files...)
 	if err != nil {
 		return fmt.Errorf("callers query failed: %w", err)
 	}
@@ -139,7 +148,7 @@ func dropUnlikelyCallers(nodes []indexer.CallerNode) []indexer.CallerNode {
 
 func reportUnlikelyCallers(cmd *cobra.Command, symbol string, n int) {
 	if n > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "note: %d more call sites match only by name, in files that do not import the package of %q; use --all to list them\n", n, symbol)
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %d more call sites match only by name, in files that do not import %q; use --all to list them\n", n, symbol)
 	}
 }
 

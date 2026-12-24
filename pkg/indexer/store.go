@@ -117,6 +117,20 @@ CREATE TABLE IF NOT EXISTS go_facts (
 CREATE INDEX IF NOT EXISTS idx_go_facts_file ON go_facts(file_path);
 CREATE INDEX IF NOT EXISTS idx_go_facts_name ON go_facts(name, parent);
 
+CREATE TABLE IF NOT EXISTS js_exports (
+    file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+    name      TEXT NOT NULL,
+    source    TEXT NOT NULL,
+    local     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_js_exports_file ON js_exports(file_path);
+
+CREATE TABLE IF NOT EXISTS js_configs (
+    path    TEXT PRIMARY KEY,
+    content TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS go_modules (
     dir  TEXT PRIMARY KEY,
     path TEXT NOT NULL
@@ -268,6 +282,8 @@ func upgradeIndex(db *sql.DB, absRoot string) error {
 		DROP TABLE IF EXISTS imports;
 		DROP TABLE IF EXISTS go_facts;
 		DROP TABLE IF EXISTS go_modules;
+		DROP TABLE IF EXISTS js_exports;
+		DROP TABLE IF EXISTS js_configs;
 		DROP TABLE IF EXISTS files;
 		DELETE FROM meta WHERE key = 'last_indexed_at';` + schema); err != nil {
 		return fmt.Errorf("cannot upgrade index: %w", err)
@@ -379,7 +395,9 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 
 		for _, c := range entry.Calls {
 			caller := enclosingSymbol(entry.Symbols, c.Line)
-			if c.Target.Pkg == "." {
+			if isJSFile(rel) {
+				c.Target.Pkg = jsStoredModule(filepath.ToSlash(rel), c.Target.Pkg)
+			} else if c.Target.Pkg == "." {
 				c.Target.Pkg = "./" + path.Dir(filepath.ToSlash(rel))
 			}
 			if _, err := refStmt.Exec(rel, caller.Name, caller.Parent, c.CalleeName, c.Line, c.Target.Pkg, c.Target.Type, c.Target.Path); err != nil {
@@ -398,6 +416,20 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 		for _, f := range entry.GoFacts {
 			if _, err := factStmt.Exec(rel, f.Parent, f.Name, f.Types); err != nil {
 				return fmt.Errorf("WriteFile insert go_fact %s.%s: %w", f.Parent, f.Name, err)
+			}
+		}
+	}
+
+	if len(entry.JSExports) > 0 {
+		exportStmt, err := tx.Prepare(`INSERT INTO js_exports (file_path, name, source, local) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("WriteFile prepare js_exports: %w", err)
+		}
+		defer exportStmt.Close()
+
+		for _, e := range entry.JSExports {
+			if _, err := exportStmt.Exec(rel, e.Name, jsStoredModule(filepath.ToSlash(rel), e.Source), e.Local); err != nil {
+				return fmt.Errorf("WriteFile insert js_export %s: %w", e.Name, err)
 			}
 		}
 	}

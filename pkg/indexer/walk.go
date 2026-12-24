@@ -99,6 +99,7 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 	// detect deletions. Sent back via channel once the walk completes.
 	visited := make(chan map[string]bool, 1)
 	goModules := make(map[string]string) // read only after receiving from visited
+	jsConfigs := make(map[string]string) // same
 
 	var walkErr error
 	go func() {
@@ -123,6 +124,12 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 			if d.Name() == "go.mod" {
 				if module := goModulePath(path); module != "" {
 					goModules[filepath.ToSlash(filepath.Dir(rel))] = module
+				}
+				return nil
+			}
+			if isJSConfig(d.Name()) {
+				if content, err := readFile(path); err == nil {
+					jsConfigs[filepath.ToSlash(rel)] = string(content)
 				}
 				return nil
 			}
@@ -189,6 +196,9 @@ func Run(root string, db *sql.DB) (IndexStats, error) {
 	stats.Removed = len(deleted)
 
 	if err := writeGoModules(db, goModules); err != nil {
+		return stats, err
+	}
+	if err := writeJSConfigs(db, jsConfigs); err != nil {
 		return stats, err
 	}
 
@@ -285,10 +295,10 @@ func processJob(
 
 	lang := extensionLanguage(job.ext)
 
-	calls, facts, err := extractCalls(lang, code)
+	refs, err := extractRefs(lang, code)
 	if err != nil {
 		// Non-fatal: log and continue without call sites for this file.
-		calls, facts = nil, nil
+		refs = fileRefs{}
 	}
 
 	imports, err := ExtractImports(lang, code)
@@ -306,9 +316,10 @@ func processJob(
 			Size:      statSize,
 			IndexedAt: now,
 			Symbols:   symbols,
-			Calls:     calls,
+			Calls:     refs.calls,
 			Imports:   imports,
-			GoFacts:   facts,
+			GoFacts:   refs.facts,
+			JSExports: refs.exports,
 		},
 		wasAdded: stored.Hash == "",
 	}

@@ -10,6 +10,7 @@ const CallQueries = `
 
 (call_expression
   function: (member_expression
+    object: (_) @operand
     property: (property_identifier) @callee)) @call
 `
 
@@ -115,4 +116,14 @@ const Queries = `
 (public_field_definition
   name: (property_identifier) @name
   value: [(arrow_function) (function_expression)]) @method
+
+(variable_declarator
+  name: (identifier) @name
+  value: (as_expression
+    (call_expression
+      function: [
+        (identifier) @_wrapper
+        (member_expression property: (property_identifier) @_wrapper)
+      ]))
+  (#match? @_wrapper "^(memo|forwardRef|useCallback)$")) @function
 `

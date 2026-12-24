@@ -4,7 +4,7 @@ import "time"
 
 // indexVersion is bumped when the on-disk format changes in a breaking way,
 // or when existing indexes hold wrong data and must be rebuilt.
-const indexVersion = 14
+const indexVersion = 15
 
 // SchemaVersion returns the current index schema version.
 // Exposed so CLI commands can print it alongside the binary version.
@@ -13,7 +13,8 @@ func SchemaVersion() int { return indexVersion }
 // CallSite records a single outgoing call extracted from a source file.
 // CalleeName is the bare identifier of the called function or method.
 // Line is 1-based, matching tree-sitter row + 1.
-// Target narrows down which definition it refers to (Go only).
+// Target narrows down which definition it refers to (Go, JavaScript and
+// TypeScript only).
 type CallSite struct {
 	CalleeName string     `json:"callee_name"`
 	Line       int        `json:"line"`
@@ -50,6 +51,7 @@ type FileEntry struct {
 	Calls     []CallSite   `json:"calls,omitempty"`
 	Imports   []ImportSite `json:"imports,omitempty"`
 	GoFacts   []GoFact     `json:"-"`
+	JSExports []JSExport   `json:"-"`
 }
 
 // FileError records a per-file failure during indexing.

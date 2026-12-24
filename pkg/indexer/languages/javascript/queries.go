@@ -10,6 +10,7 @@ const CallQueries = `
 
 (call_expression
   function: (member_expression
+    object: (_) @operand
     property: (property_identifier) @callee)) @call
 `
 
