@@ -104,7 +104,7 @@ func (r *Resolver) callersOf(name string, targets []SymbolRow) ([]CallerRow, err
 	for _, t := range targets {
 		wanted[t.id()] = true
 		allGo = allGo && isGoFile(t.FilePath)
-		allJS = allJS && isJSFile(t.FilePath) && t.Type != Method
+		allJS = allJS && isJSFile(t.FilePath)
 	}
 	narrowed := len(targets) < len(all)
 
@@ -176,7 +176,7 @@ func (r *Resolver) renamedRefs(name string) ([]RefRow, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(refs, func(ref RefRow) bool {
-		return ref.CalleeName == name || ref.Target.Pkg == "" || !isJSFile(ref.CallerFile)
+		return ref.CalleeName == name || ref.Target.Pkg == "" || ref.Target.Path != "" || !isJSFile(ref.CallerFile)
 	}), nil
 }
 

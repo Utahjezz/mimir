@@ -107,15 +107,15 @@ CREATE INDEX IF NOT EXISTS idx_refs_caller_file ON refs(caller_file);
 CREATE INDEX IF NOT EXISTS idx_refs_caller_name ON refs(caller_name);
 CREATE INDEX IF NOT EXISTS idx_refs_callee_name ON refs(callee_name, target_pkg, target_type, target_path);
 
-CREATE TABLE IF NOT EXISTS go_facts (
+CREATE TABLE IF NOT EXISTS type_facts (
     file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
     parent    TEXT NOT NULL,
     name      TEXT NOT NULL,
     types     TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_go_facts_file ON go_facts(file_path);
-CREATE INDEX IF NOT EXISTS idx_go_facts_name ON go_facts(name, parent);
+CREATE INDEX IF NOT EXISTS idx_type_facts_file ON type_facts(file_path);
+CREATE INDEX IF NOT EXISTS idx_type_facts_name ON type_facts(name, parent);
 
 CREATE TABLE IF NOT EXISTS js_exports (
     file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
@@ -280,7 +280,8 @@ func upgradeIndex(db *sql.DB, absRoot string) error {
 		DROP TABLE IF EXISTS symbols;
 		DROP TABLE IF EXISTS refs;
 		DROP TABLE IF EXISTS imports;
-		DROP TABLE IF EXISTS go_facts;
+		DROP TABLE IF EXISTS go_facts; -- before v16
+		DROP TABLE IF EXISTS type_facts;
 		DROP TABLE IF EXISTS go_modules;
 		DROP TABLE IF EXISTS js_exports;
 		DROP TABLE IF EXISTS js_configs;
@@ -406,14 +407,19 @@ func WriteFile(db *sql.DB, rel string, entry FileEntry) error {
 		}
 	}
 
-	if len(entry.GoFacts) > 0 {
-		factStmt, err := tx.Prepare(`INSERT INTO go_facts (file_path, parent, name, types) VALUES (?, ?, ?, ?)`)
+	if len(entry.TypeFacts) > 0 {
+		factStmt, err := tx.Prepare(`INSERT INTO type_facts (file_path, parent, name, types) VALUES (?, ?, ?, ?)`)
 		if err != nil {
-			return fmt.Errorf("WriteFile prepare go_facts: %w", err)
+			return fmt.Errorf("WriteFile prepare type_facts: %w", err)
 		}
 		defer factStmt.Close()
 
-		for _, f := range entry.GoFacts {
+		for _, f := range entry.TypeFacts {
+			if isJSFile(rel) {
+				typ := parseGoType(f.Types)
+				typ.Pkg = jsStoredModule(filepath.ToSlash(rel), typ.Pkg)
+				f.Types = typ.String()
+			}
 			if _, err := factStmt.Exec(rel, f.Parent, f.Name, f.Types); err != nil {
 				return fmt.Errorf("WriteFile insert go_fact %s.%s: %w", f.Parent, f.Name, err)
 			}

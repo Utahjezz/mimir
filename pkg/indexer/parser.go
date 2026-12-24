@@ -202,7 +202,7 @@ func ExtractCalls(lang string, code []byte) ([]CallSite, error) {
 // fileRefs is what a file refers to, with what it declares for others to use.
 type fileRefs struct {
 	calls   []CallSite
-	facts   []GoFact   // Go only
+	facts   []TypeFact // Go, JavaScript and TypeScript only
 	exports []JSExport // JavaScript and TypeScript only
 }
 
@@ -235,7 +235,7 @@ func extractRefs(lang string, code []byte) (fileRefs, error) {
 			site.Target = scope.target(site)
 			calls = append(calls, site.CallSite)
 		}
-		return fileRefs{calls: append(calls, scope.valueRefs()...), exports: scope.exports}, nil
+		return fileRefs{calls: append(calls, scope.valueRefs()...), facts: scope.facts, exports: scope.exports}, nil
 	default:
 		for _, site := range sites {
 			calls = append(calls, site.CallSite)

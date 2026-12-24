@@ -32,7 +32,7 @@ func (t goType) String() string {
 	if t.Pkg == "" {
 		return ""
 	}
-	return strings.Repeat("[]", t.Elems) + t.Pkg + "#" + t.Type + "#" + t.Path
+	return strings.Repeat("[]", t.Elems) + t.Pkg + "|" + t.Type + "|" + t.Path
 }
 
 func parseGoType(s string) goType {
@@ -41,7 +41,7 @@ func parseGoType(s string) goType {
 		s = s[2:]
 		t.Elems++
 	}
-	if parts := strings.SplitN(s, "#", 3); len(parts) == 3 {
+	if parts := strings.SplitN(s, "|", 3); len(parts) == 3 {
 		t.CallTarget = CallTarget{Pkg: parts[0], Type: parts[1], Path: parts[2]}
 	}
 	return t
@@ -73,7 +73,7 @@ func (t goType) sliceOf() goType {
 	return t
 }
 
-// GoFact is one thing a Go file declares that is needed to type expressions.
+// TypeFact is one thing a Go file declares that is needed to type expressions.
 //
 //	Parent  Name   Types
 //	""      "f()"  results of function f
@@ -83,7 +83,7 @@ func (t goType) sliceOf() goType {
 //	"T"     ""     a type embedded in T
 //	"T"     "="    the type T is an alias of
 //	"T"     "~"    the slice, map, array or channel T is defined as
-type GoFact struct {
+type TypeFact struct {
 	Parent, Name, Types string // Types are goType strings joined by commas
 }
 
@@ -100,7 +100,7 @@ type goScope struct {
 	imports   map[string]string // local package name → import path
 	dotImport bool
 	locals    map[string][]goBinding // outer scopes first
-	facts     []GoFact
+	facts     []TypeFact
 }
 
 func newGoScope(imports []ImportSite, query *tree_sitter.Query, tree *tree_sitter.Tree, code []byte) *goScope {
@@ -199,7 +199,7 @@ func (s *goScope) addFact(parent, name string, types ...goType) {
 	for i, t := range types {
 		texts[i] = t.String()
 	}
-	s.facts = append(s.facts, GoFact{parent, name, strings.Join(texts, ",")})
+	s.facts = append(s.facts, TypeFact{parent, name, strings.Join(texts, ",")})
 }
 
 // declare records the names that one @scope node introduces.
