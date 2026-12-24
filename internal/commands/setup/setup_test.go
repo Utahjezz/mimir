@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -166,18 +167,21 @@ func TestDisplayPath_NoBoundaryFalsePositive(t *testing.T) {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// skillTargetDir
+// skillTargetDirs
 // ────────────────────────────────────────────────────────────────────────────
 
-func TestSkillTargetDir_GlobalScope(t *testing.T) {
+func TestSkillTargetDirs_GlobalScope(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
-	got, err := skillTargetDir(1, 0)
+	got, err := skillTargetDirs(1, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := filepath.Join(tmp, ".agents", "skills", "mimir")
-	if got != want {
+	want := []string{
+		filepath.Join(tmp, ".agents", "skills", "mimir"),
+		filepath.Join(tmp, ".claude", "skills", "mimir"),
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("global skill dir: got %q, want %q", got, want)
 	}
 }
@@ -207,12 +211,12 @@ func resolveDir(t *testing.T, path string) string {
 	}
 }
 
-func TestSkillTargetDir_ProjectOpenCode(t *testing.T) {
+func TestSkillTargetDirs_ProjectOpenCode(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Chdir(tmp); err != nil {
 		t.Fatalf("chdir: %v", err)
 	}
-	got, err := skillTargetDir(2, 1)
+	got, err := skillTargetDirs(2, 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -221,17 +225,17 @@ func TestSkillTargetDir_ProjectOpenCode(t *testing.T) {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	want := filepath.Join(realTmp, ".opencode", "skills", "mimir")
-	if resolveDir(t, got) != want {
-		t.Errorf("project opencode skill dir: got %q (resolved %q), want %q", got, resolveDir(t, got), want)
+	if resolveDir(t, got[0]) != want {
+		t.Errorf("project opencode skill dir: got %q (resolved %q), want %q", got, resolveDir(t, got[0]), want)
 	}
 }
 
-func TestSkillTargetDir_ProjectClaudeCode(t *testing.T) {
+func TestSkillTargetDirs_ProjectClaudeCode(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Chdir(tmp); err != nil {
 		t.Fatalf("chdir: %v", err)
 	}
-	got, err := skillTargetDir(2, 2)
+	got, err := skillTargetDirs(2, 2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -240,8 +244,8 @@ func TestSkillTargetDir_ProjectClaudeCode(t *testing.T) {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
 	want := filepath.Join(realTmp, ".claude", "skills", "mimir")
-	if resolveDir(t, got) != want {
-		t.Errorf("project claude skill dir: got %q (resolved %q), want %q", got, resolveDir(t, got), want)
+	if resolveDir(t, got[0]) != want {
+		t.Errorf("project claude skill dir: got %q (resolved %q), want %q", got, resolveDir(t, got[0]), want)
 	}
 }
 
@@ -423,12 +427,37 @@ func TestRunSetup_SkillGlobalInstall(t *testing.T) {
 		t.Errorf("expected 'Done' in output, got: %q", out)
 	}
 
-	// Files must exist under ~/.agents/skills/mimir/.
-	skillDir := filepath.Join(tmp, ".agents", "skills", "mimir")
-	for _, name := range []string{"SKILL.md", filepath.Join("references", "commands.md"), filepath.Join("references", "workspaces.md")} {
-		if _, err := os.Stat(filepath.Join(skillDir, name)); err != nil {
-			t.Errorf("expected skill file %q: %v", name, err)
+	// Claude Code reads ~/.claude only, so the files must exist under both.
+	for _, base := range []string{".agents", ".claude"} {
+		skillDir := filepath.Join(tmp, base, "skills", "mimir")
+		for _, name := range []string{"SKILL.md", filepath.Join("references", "commands.md"), filepath.Join("references", "workspaces.md")} {
+			if _, err := os.Stat(filepath.Join(skillDir, name)); err != nil {
+				t.Errorf("expected skill file %q in %s: %v", name, base, err)
+			}
 		}
+	}
+}
+
+func TestRunSetup_SkillGlobalInstall_ClaudeLinkedToAgents(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	agents := filepath.Join(tmp, ".agents", "skills", "mimir")
+	link := filepath.Join(tmp, ".claude", "skills", "mimir")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(agents, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	if _, err := runSetupWithInput(t, "1\n1\n"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if target, err := os.Readlink(link); err != nil || target != agents {
+		t.Errorf("link must be kept: got %q, %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(link, "SKILL.md")); err != nil {
+		t.Errorf("expected SKILL.md through the link: %v", err)
 	}
 }
 

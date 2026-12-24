@@ -111,24 +111,28 @@ func installTool(w io.Writer, targetPath string) error {
 	return nil
 }
 
-// skillTargetDir resolves the skill installation directory based on scope and app.
+// skillTargetDirs resolves the skill installation directories based on scope and app.
 // scope: 1=global, 2=project. app (only used when scope=2): 1=OpenCode, 2=Claude Code.
-func skillTargetDir(scope, app int) (string, error) {
+// The global scope has two, because Claude Code does not read ~/.agents.
+func skillTargetDirs(scope, app int) ([]string, error) {
 	if scope == 1 {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("resolving home directory: %w", err)
+			return nil, fmt.Errorf("resolving home directory: %w", err)
 		}
-		return filepath.Join(home, ".agents", "skills", "mimir"), nil
+		return []string{
+			filepath.Join(home, ".agents", "skills", "mimir"),
+			filepath.Join(home, ".claude", "skills", "mimir"),
+		}, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("resolving working directory: %w", err)
+		return nil, fmt.Errorf("resolving working directory: %w", err)
 	}
 	if app == 1 {
-		return filepath.Join(cwd, ".opencode", "skills", "mimir"), nil
+		return []string{filepath.Join(cwd, ".opencode", "skills", "mimir")}, nil
 	}
-	return filepath.Join(cwd, ".claude", "skills", "mimir"), nil
+	return []string{filepath.Join(cwd, ".claude", "skills", "mimir")}, nil
 }
 
 // toolTargetPath resolves the tool installation path based on scope.
@@ -152,7 +156,7 @@ func toolTargetPath(scope int) (string, error) {
 func runSkillWizard(w io.Writer, r *bufio.Reader) error {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Install scope?")
-	fmt.Fprintln(w, "  [1] Global  (~/.agents/skills/mimir/)")
+	fmt.Fprintln(w, "  [1] Global  (~/.agents/skills/mimir/ and ~/.claude/skills/mimir/)")
 	fmt.Fprintln(w, "  [2] Project-local")
 	scope, err := prompt(w, r, "▶ ", 1, 2)
 	if err != nil {
@@ -171,14 +175,19 @@ func runSkillWizard(w io.Writer, r *bufio.Reader) error {
 		}
 	}
 
-	targetDir, err := skillTargetDir(scope, app)
+	targetDirs, err := skillTargetDirs(scope, app)
 	if err != nil {
 		return err
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprint(w, "Installing skill...  ")
-	return installSkill(w, targetDir)
+	fmt.Fprintln(w, "Installing skill...")
+	for _, dir := range targetDirs {
+		if err := installSkill(w, dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // runToolWizard handles the tool installation sub-flow.
